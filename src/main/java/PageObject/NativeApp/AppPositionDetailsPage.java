@@ -159,13 +159,102 @@ public class AppPositionDetailsPage {
 
 
     public String getDetailValue(String label) {
-        getPageElement.waitAndCaptureIfNeeded(By.xpath("//*[@text='Position Details']"), 10);
+        ensurePositionDetailsSnapshot(requiresContractInputs(label));
         String uiLabel = getPageElement.mapPositionDetailsLabel(label);
         String rawValue = getPageElement.readLabelValueFast(uiLabel);
         if (rawValue == null || rawValue.isBlank()) {
             throw new NoSuchElementException("Could not find value on Position Details for label: " + uiLabel);
         }
         return normalizeDetailValue(label, rawValue);
+    }
+
+    // The title can appear before the rows. Cache a dump that already contains
+    // Volume or Contract Value so later reads reuse it instead of querying a live tree.
+    // Contract value needs Volume and the price row in that same dump.
+    private void ensurePositionDetailsSnapshot(boolean contractInputs) {
+        if (snapshotReady(getPageElement.cachedPageSource(), contractInputs)) {
+            return;
+        }
+        getPageElement.clearPageSourceCache();
+        waitForPositionDetailsTitle();
+        prepareDetailsDump();
+        getPageElement.capturePageSource();
+        long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+        while (!snapshotReady(getPageElement.cachedPageSource(), contractInputs)
+                && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            getPageElement.capturePageSource();
+        }
+    }
+
+    // Accept text or content-desc, including singular "Position Detail".
+    // Do not require the first @text node to be displayed, and do not treat
+    // Direction or Volume on the previous screen as this title.
+    private void waitForPositionDetailsTitle() {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(10))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> positionDetailsTitlePresent());
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Position Details title was not found within 10 seconds", e);
+        }
+    }
+
+    private boolean positionDetailsTitlePresent() {
+        if (visiblePositionDetailsHeader() != null) {
+            return true;
+        }
+        String source = pageSource();
+        return source != null && (source.contains("Position Details") || source.contains("Position Detail"));
+    }
+
+    // Match GetPageElement dump settings so the cached source keeps content-desc values.
+    private void prepareDetailsDump() {
+        if (!(driver instanceof AndroidDriver androidDriver)) {
+            return;
+        }
+        try {
+            androidDriver.setSetting("ignoreUnimportantViews", false);
+            androidDriver.setSetting("allowInvisibleElements", true);
+            androidDriver.setSetting("snapshotMaxDepth", 100);
+            androidDriver.setSetting("shouldUseCompactResponses", false);
+            androidDriver.setSetting("elementResponseAttributes",
+                    "name,text,contentDescription,class,bounds,hint,displayed");
+        } catch (RuntimeException e) {
+            System.out.println("Could not update accessibility dump settings: " + e.getMessage());
+        }
+    }
+
+    // Contract Value, price, and Volume have to share one dump. A header-only
+    // capture still matches a later Contract Value row and would split the reads.
+    private boolean requiresContractInputs(String label) {
+        return "Contract Value".equalsIgnoreCase(label)
+                || "Open Price".equalsIgnoreCase(label)
+                || "Close Price".equalsIgnoreCase(label)
+                || "Volume".equalsIgnoreCase(label)
+                || "Lots".equalsIgnoreCase(label);
+    }
+
+    private boolean snapshotReady(String source, boolean contractInputs) {
+        if (source == null || source.isBlank()) {
+            return false;
+        }
+        boolean volume = hasXmlLabel(source, "Volume") || hasXmlLabel(source, "Lots");
+        if (contractInputs) {
+            boolean price = hasXmlLabel(source, "Open Price") || hasXmlLabel(source, "Close Price");
+            return volume && price;
+        }
+        return volume || hasXmlLabel(source, "Contract Value");
+    }
+
+    private boolean hasXmlLabel(String source, String label) {
+        return source.contains("text=\"" + label + "\"")
+                || source.contains("content-desc=\"" + label + "\"");
     }
 
     public String normalizeDetailValue(String label, String rawValue) {
@@ -193,6 +282,7 @@ public class AppPositionDetailsPage {
     }
 
     public String getContractValue(int contractSize) {
+        ensurePositionDetailsSnapshot(true);
         String priceLabel = historyContractPriceLabel();
         String priceText = getDetailValue(priceLabel);
         String volumeText = getDetailValue("Volume");

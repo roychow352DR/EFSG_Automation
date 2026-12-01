@@ -1320,6 +1320,9 @@ public class AppPortfolioPage {
                 return;
             }
         }
+        if ("arrow".equalsIgnoreCase(buttonName)) {
+            throw new TimeoutException("Portfolio row arrow did not open Position Details");
+        }
     }
 
     private void addUniquePoint(List<Point> points, Point point) {

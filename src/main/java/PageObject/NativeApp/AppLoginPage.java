@@ -4,14 +4,19 @@ import AbstractComponent.MobileAbstractComponents;
 import io.appium.java_client.AppiumDriver;
 import io.appium.java_client.android.AndroidDriver;
 import org.openqa.selenium.By;
+import org.openqa.selenium.Dimension;
 import org.openqa.selenium.Keys;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebElement;
+import org.openqa.selenium.interactions.PointerInput;
+import org.openqa.selenium.interactions.Sequence;
 import org.openqa.selenium.support.FindBy;
 import org.openqa.selenium.support.PageFactory;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import utils.BaseTest;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 
 public class AppLoginPage {
@@ -23,6 +28,11 @@ public class AppLoginPage {
     private static final By HAVE_AN_ACCOUNT = By.xpath("//android.widget.TextView[contains(@text,'Have an account')]");
     private static final By LOGIN_TEXT = By.xpath(
             "//*[@text='Login' or @text='Log In' or @content-desc='Login' or @content-desc='Log In']");
+    // EGM Markets exposes one clickable header; the login form also has a lower Login button.
+    private static final By EGM_HEADER_LOGIN = By.xpath(
+            "//android.view.ViewGroup[@content-desc='Login' and @clickable='true']");
+    private static final By USERNAME_LABEL = By.xpath("//*[@text='Username']");
+    private static final By PASSWORD_LABEL = By.xpath("//*[@text='Password']");
     private static final By SIGNUP_TITLE = By.xpath("//*[@text='Signup' or @text='Sign up']");
     private static final By EDIT_TEXT = By.className("android.widget.EditText");
     private static final By ME_TAB = By.xpath("//*[@text='Me']");
@@ -80,6 +90,9 @@ public class AppLoginPage {
     }
 
     private boolean openLoginFromGuestHome() {
+        if ("EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+            return openEgmLoginFromHeader();
+        }
         if (tapIfPresent(SIGN_UP_LOGIN, 5)) {
             tapIfPresent(HAVE_AN_ACCOUNT, 10);
             return isLoginFormVisible(10);
@@ -88,6 +101,41 @@ public class AppLoginPage {
             return isLoginFormVisible(10);
         }
         return false;
+    }
+
+    private boolean openEgmLoginFromHeader() {
+        if (tapHeaderLogin()) {
+            return true;
+        }
+        // A system heads-up notification can cover the header without appearing in the app hierarchy.
+        dismissTopOverlay();
+        if (isLoginFormVisible(2)) {
+            return true;
+        }
+        return tapHeaderLogin();
+    }
+
+    private boolean tapHeaderLogin() {
+        if (!tapIfPresent(EGM_HEADER_LOGIN, 8)) {
+            return false;
+        }
+        return isLoginFormVisible(10);
+    }
+
+    private void dismissTopOverlay() {
+        abs.dismissAndroidLaunchBlockers();
+        Dimension size = driver.manage().window().getSize();
+        // Stay inside the header band the notification covers. A vertical swipe starts below it and scrolls Markets.
+        int y = Math.max(120, Math.min((int) (size.getHeight() * 0.07), 240));
+        int startX = Math.max(1, (int) (size.getWidth() * 0.85));
+        int endX = Math.max(1, (int) (size.getWidth() * 0.15));
+        PointerInput finger = new PointerInput(PointerInput.Kind.TOUCH, "finger");
+        Sequence swipe = new Sequence(finger, 1);
+        swipe.addAction(finger.createPointerMove(Duration.ZERO, PointerInput.Origin.viewport(), startX, y));
+        swipe.addAction(finger.createPointerDown(PointerInput.MouseButton.LEFT.asArg()));
+        swipe.addAction(finger.createPointerMove(Duration.ofMillis(200), PointerInput.Origin.viewport(), endX, y));
+        swipe.addAction(finger.createPointerUp(PointerInput.MouseButton.LEFT.asArg()));
+        driver.perform(Collections.singletonList(swipe));
     }
 
     private boolean openLoginFromMeTab() {
@@ -120,11 +168,15 @@ public class AppLoginPage {
     }
 
     private boolean isLoginFormVisibleNow() {
-        if (!driver.findElements(SIGNUP_TITLE).isEmpty()) {
+        List<WebElement> fields = driver.findElements(EDIT_TEXT);
+        if (fields.size() < 2 || driver.findElements(LOGIN_TEXT).isEmpty()) {
             return false;
         }
-        List<WebElement> fields = driver.findElements(EDIT_TEXT);
-        return fields.size() >= 2 && !driver.findElements(LOGIN_TEXT).isEmpty();
+        // EGM login keeps a "Sign up" link under the form. Other entities use that text as the signup title.
+        if (!driver.findElements(USERNAME_LABEL).isEmpty() && !driver.findElements(PASSWORD_LABEL).isEmpty()) {
+            return true;
+        }
+        return driver.findElements(SIGNUP_TITLE).isEmpty();
     }
 
     private boolean tapIfPresent(By locator, int seconds) {

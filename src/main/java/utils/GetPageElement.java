@@ -100,38 +100,85 @@ public class GetPageElement {
     }
 
     public String readLabelValueFast(String uiLabel) {
-        boolean ownSnapshot = pageSourceCache == null;
-        if (ownSnapshot) {
-            capturePageSource();
-        }
-        try {
-            String value = readLabelValueFromSnapshot(uiLabel);
-            if (value == null && ("Direction".equals(uiLabel) || "Side".equals(uiLabel)
-                    || "Volume".equals(uiLabel) || "Qty".equals(uiLabel)
-                    || "Price".equals(uiLabel))) {
-                if ("Price".equals(uiLabel)) {
-                    if (ownSnapshot) {
-                        waitForConfirmationPrice();
-                    }
-                } else {
-                    waitForLabel(uiLabel);
-                }
-                capturePageSource();
-                value = readLabelValueFromSnapshot(uiLabel);
-                if (value == null && "Price".equals(uiLabel)) {
-                    value = readConfirmationPriceValue();
-                }
-            }
-            // Colored BUY/SELL text is often absent from the accessibility tree.
-            // Read only the strip to the right of the Direction label.
-            if (value == null && ("Direction".equals(uiLabel) || "Side".equals(uiLabel))) {
-                value = readPaintedDirection();
-            }
-            return value;
-        } finally {
+        StaleElementReferenceException lastStale = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            boolean ownSnapshot = pageSourceCache == null;
             if (ownSnapshot) {
-                clearPageSourceCache();
+                capturePageSource();
             }
+            try {
+                String value = readLabelValueFromSnapshot(uiLabel);
+                if (value == null && ("Direction".equals(uiLabel) || "Side".equals(uiLabel)
+                        || "Volume".equals(uiLabel) || "Qty".equals(uiLabel)
+                        || "Price".equals(uiLabel))) {
+                    if ("Price".equals(uiLabel)) {
+                        if (ownSnapshot) {
+                            waitForConfirmationPrice();
+                        }
+                    } else {
+                        waitForLabel(uiLabel);
+                    }
+                    capturePageSource();
+                    value = readLabelValueFromSnapshot(uiLabel);
+                    if (value == null && "Price".equals(uiLabel)) {
+                        value = readConfirmationPriceValue();
+                    }
+                }
+                // Colored BUY/SELL text is often absent from the accessibility tree.
+                // Read only the strip to the right of the Direction label.
+                if (value == null && ("Direction".equals(uiLabel) || "Side".equals(uiLabel))) {
+                    value = readPaintedDirection();
+                }
+                // Live volume nodes are the last resort. Snapshot strategies above
+                // must run first so a repainting P/L row is not queried up front.
+                if (value == null && isVolumeLabel(uiLabel)) {
+                    value = plausible(uiLabel, findVolumeValue());
+                }
+                return value;
+            } catch (StaleElementReferenceException e) {
+                // UiAutomator2 raises StaleObjectException when the hierarchy dump
+                // races a live quote update. Drop the snapshot and try again.
+                lastStale = e;
+                logWarn("Hierarchy read was stale for label [" + uiLabel + "], attempt " + attempt);
+                clearPageSourceCache();
+                pauseAfterStale();
+            } finally {
+                if (ownSnapshot) {
+                    clearPageSourceCache();
+                }
+            }
+        }
+        throw lastStale;
+    }
+
+    private boolean isVolumeLabel(String uiLabel) {
+        return "Volume".equals(uiLabel) || "Qty".equals(uiLabel);
+    }
+
+    // findElements itself throws when the accessibility dump is recycled.
+    // A per-node catch never runs in that case, so retry the query.
+    private List<WebElement> findElementsRecovering(By locator) {
+        StaleElementReferenceException lastStale = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return driver.findElements(locator);
+            } catch (StaleElementReferenceException e) {
+                lastStale = e;
+                if (attempt == 3) {
+                    throw e;
+                }
+                logWarn("Hierarchy query was stale, attempt " + attempt);
+                pauseAfterStale();
+            }
+        }
+        throw lastStale;
+    }
+
+    private void pauseAfterStale() {
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -1014,21 +1061,14 @@ public class GetPageElement {
         return pickVolumeBesideLabel(labelBoundsFromPageSource("Volume"), volumeHitsFromPageSource());
     }
 
+    // Snapshot only. The live element scan stays in readLabelValueFast after
+    // the other XML strategies and the one snapshot refresh have both failed.
     private String resolveVolumeValue() {
         String value = findVolumeValueFromSource();
         if (value != null) {
             return value;
         }
-        value = volumeBetweenAdjacentLabels();
-        if (value != null) {
-            return value;
-        }
-        capturePageSource();
-        value = findVolumeValueFromSource();
-        if (value != null) {
-            return value;
-        }
-        return findVolumeValue();
+        return volumeBetweenAdjacentLabels();
     }
 
     private String volumeBetweenAdjacentLabels() {
@@ -1115,7 +1155,7 @@ public class GetPageElement {
 
     private List<VolumeHit> allVolumeHits() {
         List<VolumeHit> hits = new ArrayList<>();
-        List<WebElement> matches = driver.findElements(By.xpath(
+        List<WebElement> matches = findElementsRecovering(By.xpath(
                 "//*[@text or @content-desc or @hint]"
         ));
         for (WebElement match : matches) {
@@ -1630,11 +1670,11 @@ public class GetPageElement {
         Rect header = detailsHeaderBounds();
         Rect best = null;
         int bestScore = Integer.MAX_VALUE;
-        List<WebElement> labels = driver.findElements(
+        List<WebElement> labels = findElementsRecovering(
                 By.xpath("//android.widget.TextView[@text=\"" + uiLabel + "\"]")
         );
         if (labels.isEmpty()) {
-            labels = driver.findElements(By.xpath("//*[@text=\"" + uiLabel + "\"]"));
+            labels = findElementsRecovering(By.xpath("//*[@text=\"" + uiLabel + "\"]"));
         }
         for (WebElement label : labels) {
             try {
@@ -1667,7 +1707,7 @@ public class GetPageElement {
                 "Pending Order Details",
                 "Modify Order"
         )) {
-            List<WebElement> headers = driver.findElements(By.xpath("//*[@text=\"" + header + "\"]"));
+            List<WebElement> headers = findElementsRecovering(By.xpath("//*[@text=\"" + header + "\"]"));
             for (WebElement element : headers) {
                 try {
                     if (!isElementDisplayed(element)) {
