@@ -2700,7 +2700,10 @@ public class AppTradeView {
     private void closePositionFromOpenPositionsTab() {
         getPageElement.logInfo("Position Details has no Close Position CTA; closing from Open Positions");
         tapBack();
-        if (isPositionDetailsOpen()) {
+        if (isPositionDetailsOpen() && appFooterPresent()) {
+            // Hardware BACK from the portfolio root moves EIEHK to the background.
+            getPageElement.logInfo("Portfolio root is visible; skipping Android back");
+        } else if (isPositionDetailsOpen()) {
             pressAndroidBack();
             try {
                 new WebDriverWait(driver, Duration.ofSeconds(5))

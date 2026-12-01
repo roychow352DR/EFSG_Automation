@@ -12,6 +12,7 @@ public class AppCredential {
         return switch (entity) {
             case "EBL_MT5" -> "autol3";
             case "EIEHK" -> "eieuat005@yopmail.com";
+            case "EGM" -> "egmautol3";
             default -> throw new IllegalArgumentException("Invalid entity: " + entity);
         };
     }
@@ -20,6 +21,7 @@ public class AppCredential {
         return switch (entity) {
             case "EBL_MT5" -> "Test1234@";
             case "EIEHK" -> "Test1234@";
+            case "EGM" -> "Test1234@";
             default -> throw new IllegalArgumentException("Invalid entity: " + entity);
         };
     }

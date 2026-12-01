@@ -1935,7 +1935,12 @@ public class AppInstrumentDetailsPage {
         }
         values.add("Direction");
         values.add("Volume");
-        values.add("Product");
+        if ("EGM".equalsIgnoreCase(BaseTest.productEntity)){
+            values.add("Product Code");
+        }
+        else {
+            values.add("Product");
+        }
         values.add("Estimated Margin");
         return values;
     }

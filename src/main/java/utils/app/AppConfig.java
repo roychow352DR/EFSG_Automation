@@ -27,6 +27,13 @@ public class AppConfig {
                         System.getProperty("user.dir") + "/src/main/resources/com.efsg.eietrading.android_0.0.220-20261012.apk.zip";
                 default -> "";
             };
+            case "EGM" -> switch (env) {
+                case "mt5uat" ->
+                        System.getProperty("user.dir") + "/src/main/resources/egm.apk.zip";
+                case "bauuat" ->
+                        System.getProperty("user.dir") + "/src/main/resources/egm.apk.zip";
+                default -> "";
+            };
             default -> throw new IllegalArgumentException("Invalid app path");
         };
     }
@@ -41,6 +48,11 @@ public class AppConfig {
             case "EIEHK" -> switch (env) {
                 case "mt5uat" -> "com.efsg.eiehktrading.android";
                 case "bauuat" -> "com.efsg.eiehktrading.android";
+                default -> "";
+            };
+            case "EGM" -> switch (env) {
+                case "mt5uat" -> "com.emperorgm.egmtrading.android";
+                case "bauuat" -> "com.emperorgm.egmtrading.android";
                 default -> "";
             };
             default -> throw new IllegalArgumentException("Invalid app package");
