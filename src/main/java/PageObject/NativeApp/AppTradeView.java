@@ -31,6 +31,7 @@ import org.openqa.selenium.WebElement;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import utils.BaseTest;
 import utils.GetPageElement;
 
 import java.time.Duration;
@@ -160,6 +161,7 @@ public class AppTradeView {
                     abs.tapBottomMost(locator, 15);
                 }
                 System.out.println("Tapped direction quote: " + direction + " ticketOpen=" + ticketOpen);
+                requireTradingAppStillForeground(direction);
                 waitForOrderTicket();
                 return;
             } catch (TimeoutException e) {
@@ -169,6 +171,57 @@ public class AppTradeView {
         throw lastError != null
                 ? lastError
                 : new TimeoutException("Direction was not visible: " + direction);
+    }
+
+    // A tap on the system navigation bar brings the previous app forward. Fail before another locator runs there.
+    private void requireTradingAppStillForeground(String direction) {
+        if (!(driver instanceof AndroidDriver androidDriver)) {
+            return;
+        }
+        String expected = expectedAndroidPackage(androidDriver);
+        if (expected == null || expected.isBlank()) {
+            return;
+        }
+        String current = foregroundPackage(androidDriver);
+        if (expected.equals(current)) {
+            // The previous app can take the foreground a frame after the tap.
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            current = foregroundPackage(androidDriver);
+        }
+        if (!expected.equals(current)) {
+            throw new IllegalStateException("Direction tap left the app. direction=" + direction
+                    + " currentPackage=" + current + " expectedPackage=" + expected);
+        }
+    }
+
+    private String foregroundPackage(AndroidDriver androidDriver) {
+        try {
+            return androidDriver.getCurrentPackage();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Direction tap could not read the foreground package", e);
+        }
+    }
+
+    private String expectedAndroidPackage(AndroidDriver androidDriver) {
+        if (BaseTest.appConfig != null) {
+            try {
+                String configured = BaseTest.appConfig.getAndroidPackage();
+                if (configured != null && !configured.isBlank()) {
+                    return configured;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to the session capability when the entity has no package mapping.
+            }
+        }
+        Object capability = androidDriver.getCapabilities().getCapability("appium:appPackage");
+        if (!(capability instanceof String)) {
+            capability = androidDriver.getCapabilities().getCapability("appPackage");
+        }
+        return capability instanceof String value ? value : null;
     }
 
     public void tapDirectionQuote(String direction) {

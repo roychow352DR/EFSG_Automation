@@ -1304,6 +1304,13 @@ public class AppInstrumentDetailsPage {
                 checkboxAos.click();
             } else if (buttonName.equalsIgnoreCase("Cross") || buttonName.equalsIgnoreCase("x")) {
                 closeConfirmation();
+            } else if (isEgm() && (buttonName.equalsIgnoreCase("BUY") || buttonName.equalsIgnoreCase("SELL"))) {
+                // EGM submit sits at the bottom of the overlay. The indexed click waits 500s and never becomes clickable.
+                By overlayButton = By.xpath(
+                        "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]"
+                                + "//*[@text=\"" + buttonName + "\" or @content-desc=\"" + buttonName + "\"]"
+                );
+                abs.tapBottomMost(overlayButton, 15);
             } else {
                 By button = By.xpath("(//android.widget.TextView[@text=\"" + buttonName + "\"])[2]/parent::android.view.ViewGroup");
                 abs.waitUntilElementClickable(button).click();
@@ -1431,6 +1438,10 @@ public class AppInstrumentDetailsPage {
     private String readConfirmationExecutedPrice() {
         getPageElement.clearPageSourceCache();
         getPageElement.waitForConfirmationPrice();
+        // EGM confirmation labels the fill Target. Other entities keep the Price label.
+        if (isEgm()) {
+            return readEgmConfirmationTargetPrice();
+        }
         for (String label : List.of(
                 "Price",
                 "Target Price",
@@ -1458,6 +1469,19 @@ public class AppInstrumentDetailsPage {
             throw new NoSuchElementException("Could not find value in hierarchy for label: Price");
         }
         return getPageElement.normalizeByLabel("Price", sequential.trim(), "");
+    }
+
+    // EGM market confirmation uses Target for the executed price and has no Price row to fall back to.
+    private String readEgmConfirmationTargetPrice() {
+        String raw = getPageElement.readLabelValueFast("Target");
+        if (raw == null || raw.isBlank()) {
+            raw = getPageElement.findSequentialOverlayValue("Target");
+        }
+        if (raw == null || raw.isBlank()) {
+            throw new NoSuchElementException("Could not find value in hierarchy for label: Target");
+        }
+        getPageElement.logInfo("Captured confirmation price from [Target]: " + raw);
+        return getPageElement.normalizeByLabel("Target", raw.trim(), "");
     }
 
     private String firstCapturedOrderPrice() {
@@ -1567,6 +1591,10 @@ public class AppInstrumentDetailsPage {
 
     private boolean isEiehk() {
         return "EIEHK".equalsIgnoreCase(BaseTest.productEntity);
+    }
+
+    private boolean isEgm() {
+        return "EGM".equalsIgnoreCase(BaseTest.productEntity);
     }
 
     private boolean isLimitStopOrderType(String orderType) {
@@ -1979,7 +2007,7 @@ public class AppInstrumentDetailsPage {
             case "Validity" -> validity;
             case "Est. Margin", "Estimated Margin" -> estMargin;
             case "Contract Value" -> expectedContractValue;
-            case "Product" -> AppMarketsPage.tradeSymbol;
+            case "Product","Product Code" -> AppMarketsPage.tradeSymbol;
             default -> null;
         };
     }
@@ -2567,6 +2595,11 @@ public class AppInstrumentDetailsPage {
         if (!(driver instanceof AndroidDriver)) {
             return;
         }
+        // EGM renders the submit BUY as the last overlay child. Other entities keep the indexed close buttons.
+        if (isEgm()) {
+            closeEgmConfirmation();
+            return;
+        }
 
         abs.waitUntilElementVisible(By.xpath("//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]"));
 
@@ -2590,6 +2623,191 @@ public class AppInstrumentDetailsPage {
         }
 
         throw new TimeoutException("Failed to close confirmation overlay", lastError);
+    }
+
+    // EGM confirmation keeps the close icon on the Confirmation row and the submit BUY at the bottom.
+    private void closeEgmConfirmation() {
+        By overlay = By.xpath("//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]");
+        abs.waitUntilElementVisible(overlay);
+        Exception lastError = null;
+        for (WebElement control : egmConfirmationCloseControls()) {
+            try {
+                getPageElement.logInfo("Closing EGM confirmation from the header close control");
+                abs.tapElement(control);
+                if (confirmationOverlayClosed(overlay)) {
+                    return;
+                }
+            } catch (RuntimeException e) {
+                lastError = e;
+            }
+        }
+        try {
+            tapEgmHeaderClosePoint(overlay);
+            if (confirmationOverlayClosed(overlay)) {
+                return;
+            }
+        } catch (RuntimeException e) {
+            lastError = e;
+        }
+        throw new TimeoutException("Failed to close EGM confirmation overlay", lastError);
+    }
+
+    private List<WebElement> egmConfirmationCloseControls() {
+        List<WebElement> controls = new ArrayList<>();
+        addDistinct(controls, egmGlyphCloseControl());
+        addDistinct(controls, egmHeaderCloseControl());
+        return controls;
+    }
+
+    private void addDistinct(List<WebElement> controls, WebElement candidate) {
+        if (candidate == null || isOrderSubmitControl(candidate)) {
+            return;
+        }
+        int[] bounds = parseBounds(elementAttribute(candidate, "bounds"));
+        if (bounds == null) {
+            return;
+        }
+        for (WebElement existing : controls) {
+            int[] current = parseBounds(elementAttribute(existing, "bounds"));
+            if (current != null && sameBounds(current, bounds)) {
+                return;
+            }
+        }
+        controls.add(candidate);
+    }
+
+    private boolean sameBounds(int[] left, int[] right) {
+        return left[0] == right[0] && left[1] == right[1] && left[2] == right[2] && left[3] == right[3];
+    }
+
+    private WebElement egmGlyphCloseControl() {
+        By locator = By.xpath("//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]"
+                + "//*[@text='×' or @text='✕' or @text='✗'"
+                + " or @content-desc='Close' or @content-desc='close' or @content-desc='Cross']");
+        WebElement best = null;
+        int bestY = Integer.MAX_VALUE;
+        for (WebElement candidate : driver.findElements(locator)) {
+            if (isOrderSubmitControl(candidate)) {
+                continue;
+            }
+            int[] bounds = parseBounds(elementAttribute(candidate, "bounds"));
+            if (bounds == null) {
+                continue;
+            }
+            int centerY = (bounds[1] + bounds[3]) / 2;
+            if (centerY < bestY) {
+                bestY = centerY;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private WebElement egmHeaderCloseControl() {
+        int[] title = confirmationTitleBounds();
+        if (title == null) {
+            return null;
+        }
+        int titleCenterY = (title[1] + title[3]) / 2;
+        WebElement best = null;
+        int bestX = Integer.MIN_VALUE;
+        By candidates = By.xpath("//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]"
+                + "//*[@clickable='true' or self::android.widget.ImageView or self::android.widget.TextView]");
+        for (WebElement candidate : driver.findElements(candidates)) {
+            if (isOrderSubmitControl(candidate)) {
+                continue;
+            }
+            int[] bounds = parseBounds(elementAttribute(candidate, "bounds"));
+            if (bounds == null || !compactHeaderControl(bounds, title, titleCenterY)) {
+                continue;
+            }
+            int centerX = (bounds[0] + bounds[2]) / 2;
+            if (centerX > bestX) {
+                bestX = centerX;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private boolean compactHeaderControl(int[] bounds, int[] title, int titleCenterY) {
+        int centerX = (bounds[0] + bounds[2]) / 2;
+        int centerY = (bounds[1] + bounds[3]) / 2;
+        int width = bounds[2] - bounds[0];
+        int height = bounds[3] - bounds[1];
+        return centerX > title[2]
+                && Math.abs(centerY - titleCenterY) <= 80
+                && width > 0
+                && height > 0
+                && width <= 220
+                && height <= 220;
+    }
+
+    private void tapEgmHeaderClosePoint(By overlay) {
+        int[] title = confirmationTitleBounds();
+        int[] sheet = parseBounds(elementAttribute(driver.findElement(overlay), "bounds"));
+        if (title == null || sheet == null) {
+            throw new NoSuchElementException("EGM confirmation close control was not visible");
+        }
+        int y = (title[1] + title[3]) / 2;
+        int inset = Math.max(24, (sheet[2] - sheet[0]) / 14);
+        int x = sheet[2] - inset;
+        if (pointInsideSubmitControl(x, y)) {
+            throw new TimeoutException("EGM confirmation close point overlaps the order submit control");
+        }
+        getPageElement.logInfo("Tapping EGM confirmation close icon at " + x + "," + y);
+        abs.tapAt(x, y);
+    }
+
+    private int[] confirmationTitleBounds() {
+        for (WebElement title : driver.findElements(By.xpath(
+                "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]//*[@text=\"Confirmation\"]"))) {
+            int[] bounds = parseBounds(elementAttribute(title, "bounds"));
+            if (bounds != null) {
+                return bounds;
+            }
+        }
+        return null;
+    }
+
+    private boolean confirmationOverlayClosed(By overlay) {
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(8))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> d.findElements(overlay).isEmpty());
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    private boolean isOrderSubmitControl(WebElement element) {
+        String text = elementAttribute(element, "text");
+        String description = elementAttribute(element, "content-desc");
+        return isOrderSubmitLabel(text) || isOrderSubmitLabel(description);
+    }
+
+    private boolean isOrderSubmitLabel(String value) {
+        if (value == null) {
+            return false;
+        }
+        String label = value.trim();
+        return label.equalsIgnoreCase("BUY")
+                || label.equalsIgnoreCase("SELL")
+                || label.equalsIgnoreCase("Confirm")
+                || label.equalsIgnoreCase("Confirm Order");
+    }
+
+    private boolean pointInsideSubmitControl(int x, int y) {
+        By submit = By.xpath("//*[@text='BUY' or @text='SELL' or @text='Confirm' or @text='Confirm Order'"
+                + " or @content-desc='BUY' or @content-desc='SELL'"
+                + " or @content-desc='Confirm' or @content-desc='Confirm Order']");
+        for (WebElement element : driver.findElements(submit)) {
+            int[] bounds = parseBounds(elementAttribute(element, "bounds"));
+            if (bounds != null && x >= bounds[0] && x <= bounds[2] && y >= bounds[1] && y <= bounds[3]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean getTpslToggleStatus() {

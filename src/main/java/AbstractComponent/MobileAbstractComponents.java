@@ -516,43 +516,32 @@ public class MobileAbstractComponents {
     private Point centerIfShown(WebElement element) {
         try {
             // RN getLocation() is often 0,0 even when UiAutomator bounds are correct.
-            Point fromBounds = centerFromBounds(element);
-            if (fromBounds != null && isPointInWindow(fromBounds)) {
-                return fromBounds;
+            // Parsed bounds that miss the app window must not fall through to that location.
+            int[] bounds = elementBounds(element);
+            if (bounds != null) {
+                return pointInsideAppWindow(bounds);
             }
             if (!element.isDisplayed()) {
                 return null;
             }
             Point location = element.getLocation();
             Dimension size = element.getSize();
-            if (size.getWidth() > 0 && size.getHeight() > 0) {
-                Point fromRect = new Point(
-                        location.getX() + size.getWidth() / 2,
-                        location.getY() + size.getHeight() / 2);
-                if (isPointInWindow(fromRect)) {
-                    return fromRect;
-                }
+            if (size.getWidth() <= 0 || size.getHeight() <= 0) {
+                return null;
             }
-            return fromBounds;
+            return pointInsideAppWindow(new int[] {
+                    location.getX(),
+                    location.getY(),
+                    location.getX() + size.getWidth(),
+                    location.getY() + size.getHeight()
+            });
         } catch (StaleElementReferenceException e) {
             return null;
         }
     }
 
-    private boolean isPointInWindow(Point point) {
-        try {
-            Dimension window = driver.manage().window().getSize();
-            // Gesture/nav bars make window height smaller than UiAutomator bounds (e.g. BUY at y=2684).
-            int maxY = window.getHeight() + 200;
-            return point.getX() >= 0 && point.getY() >= 0
-                    && point.getX() < window.getWidth()
-                    && point.getY() < maxY;
-        } catch (RuntimeException e) {
-            return true;
-        }
-    }
-
-    private Point centerFromBounds(WebElement element) {
+    // left, top, right, bottom. Null when the node has no usable bounds.
+    private int[] elementBounds(WebElement element) {
         String bounds = null;
         try {
             bounds = element.getAttribute("bounds");
@@ -572,18 +561,61 @@ public class MobileAbstractComponents {
         if (right <= left || bottom <= top) {
             return null;
         }
-        return new Point((left + right) / 2, (top + bottom) / 2);
+        return new int[] {left, top, right, bottom};
+    }
+
+    // UiAutomator bounds can extend through the system navigation bar. A center in that
+    // bar switches to the previous app. Use the part of the element that is still inside
+    // the app window, and skip a node that lies entirely outside it.
+    private Point pointInsideAppWindow(int[] bounds) {
+        if (bounds == null) {
+            return null;
+        }
+        Dimension window;
+        try {
+            window = driver.manage().window().getSize();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        int left = Math.max(bounds[0], 0);
+        int top = Math.max(bounds[1], 0);
+        int right = Math.min(bounds[2], window.getWidth());
+        int bottom = Math.min(bounds[3], window.getHeight());
+        if (right - left < 1 || bottom - top < 1) {
+            return null;
+        }
+        int x = Math.min(Math.max((bounds[0] + bounds[2]) / 2, left), right - 1);
+        int y = Math.min(Math.max((bounds[1] + bounds[3]) / 2, top), bottom - 1);
+        return new Point(x, y);
+    }
+
+    private Point clampToAppWindow(int x, int y) {
+        try {
+            Dimension window = driver.manage().window().getSize();
+            int maxX = Math.max(0, window.getWidth() - 1);
+            int maxY = Math.max(0, window.getHeight() - 1);
+            int clampedX = Math.min(Math.max(x, 0), maxX);
+            int clampedY = Math.min(Math.max(y, 0), maxY);
+            if (clampedX != x || clampedY != y) {
+                System.out.println("Moved tap from " + x + "," + y + " into the app window at "
+                        + clampedX + "," + clampedY);
+            }
+            return new Point(clampedX, clampedY);
+        } catch (RuntimeException e) {
+            return new Point(Math.max(0, x), Math.max(0, y));
+        }
     }
 
     public void tapAt(int x, int y) {
+        Point point = clampToAppWindow(x, y);
         PointerInput finger = new PointerInput(PointerInput.Kind.TOUCH, "finger");
         Sequence tap = new Sequence(finger, 1);
 
         tap.addAction(finger.createPointerMove(
                 Duration.ZERO,
                 PointerInput.Origin.viewport(),
-                x,
-                y
+                point.getX(),
+                point.getY()
         ));
         tap.addAction(finger.createPointerDown(PointerInput.MouseButton.LEFT.asArg()));
         tap.addAction(new Pause(finger, Duration.ofMillis(80)));
