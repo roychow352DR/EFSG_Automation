@@ -285,7 +285,8 @@ public class GetPageElement {
                 "Take Profit Price",
                 "Stop Loss Price",
                 "Take Profit",
-                "Stop Loss"
+                "Stop Loss",
+                "Target"
         ));
 
         return priceLabels.contains(label.trim());
@@ -329,6 +330,7 @@ public class GetPageElement {
                 "Close Position",
                 "Order Type",
                 "Validity",
+                "Target",
                 "Target Price",
                 "Product Name",
                 "Modify Order"
@@ -1829,6 +1831,10 @@ public class GetPageElement {
             return false;
         }
         String text = value.trim();
+        // Exact Target only. Target Price and Target Profit are separate labels.
+        if ("Target".equals(uiLabel)) {
+            return "Target".equals(text);
+        }
         if ("Price".equals(uiLabel) && isTpslConstraintPrice(text)) {
             return false;
         }
@@ -1864,7 +1870,7 @@ public class GetPageElement {
 
     private boolean isConfirmationPriceReady() {
         if (!driver.findElements(By.xpath(
-                "//*[@resource-id='RNE__Overlay']//*[@text='Price' or @text='Target Price'"
+                "//*[@resource-id='RNE__Overlay']//*[@text='Price' or @text='Target Price' or @text='Target'"
                         + " or @text='Open Price' or @text='Current Price' or @text='Order Price'"
                         + " or @text='Stop Order Price' or @text='Execution Price']"
         )).isEmpty()) {
