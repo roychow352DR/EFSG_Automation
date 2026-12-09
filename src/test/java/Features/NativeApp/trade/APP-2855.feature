@@ -9,8 +9,8 @@ Feature: Native App trade
       And the user selects direction "BUY" on the app trade view
       And the user selects order type "Limit / Stop Order" on the instrument details page
       And the user fills in the text field "Lot Size" with value "0.5" on the instrument details page
-      And the user fills in the text field "Price" with direction "BUY" on the instrument details page
       And the user selects order type "Buy Stop" on the instrument details page
+      And the user fills in the text field "Price" with direction "BUY" on the instrument details page
       And the user switches on take profit and stop loss on the instrument details page
       And the user fills in the text field "Stop Loss" with direction "BUY" and the price is smaller than current price minus BS point on the instrument details page
       And the user taps button "BUY" on the instrument details page

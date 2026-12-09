@@ -1,5 +1,6 @@
 package StepDefinitions.NativeApp.tradeSteps;
 
+import Data.SymbolLotSizeStore;
 import Data.TradeRecord;
 import Data.TradeSymbolConfig;
 import PageObject.NativeApp.*;
@@ -307,7 +308,13 @@ public class tradeSteps extends BaseTest {
 
     @Then("the user sees expected default volume on the instrument details page")
     public void the_user_sees_expected_default_volume_on_the_instrument_details_page() {
-        Assert.assertEquals(appPoManager.getAppInstrumentDetailsPage().getInputFieldValue("Lots"), tradeSymbolConfig.getDefaultLotSize(BaseTest.productEntity));
+        String actual = SymbolLotSizeStore.canonicalLotSize(
+                appPoManager.getAppInstrumentDetailsPage().getInputFieldValue("Lots"));
+        String expected = SymbolLotSizeStore.getOrDefault(
+                BaseTest.productEntity,
+                AppMarketsPage.tradeSymbol,
+                tradeSymbolConfig.getDefaultLotSize(BaseTest.productEntity));
+        Assert.assertEquals(actual, expected);
     }
 
     @And("the user toggles on pending order on the instrument details page")

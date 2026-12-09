@@ -1,6 +1,7 @@
 package PageObject.NativeApp;
 
 import AbstractComponent.MobileAbstractComponents;
+import Data.SymbolLotSizeStore;
 import io.appium.java_client.AppiumDriver;
 import io.appium.java_client.android.AndroidDriver;
 import io.appium.java_client.pagefactory.AppiumFieldDecorator;
@@ -1193,10 +1194,13 @@ public class AppInstrumentDetailsPage {
 
     private String offsetPrice(String price, int delta, String decimal) {
         int scale = Integer.parseInt(decimal);
-        return new BigDecimal(price)
-                .add(BigDecimal.valueOf(delta))
-                .setScale(scale, RoundingMode.HALF_UP)
-                .toPlainString();
+        BigDecimal base = new BigDecimal(price);
+        BigDecimal move = BigDecimal.valueOf(delta);
+        if (move.abs().compareTo(base) >= 0) {
+            // Whole-price offset crosses the quote. Keep a 0.5 distance in the same direction.
+            move = new BigDecimal("0.5").multiply(BigDecimal.valueOf(Integer.signum(delta)));
+        }
+        return base.add(move).setScale(scale, RoundingMode.HALF_UP).toPlainString();
     }
 
     public void fillInTextField(String textFieldName, String direction, String decimal, int priceDifVal) {
@@ -1266,11 +1270,14 @@ public class AppInstrumentDetailsPage {
     }
 
     private void tapSubmitDirection(String direction) {
+        // Read Lots before the submit tap. The ticket field is gone once the order leaves this page.
+        String submittedLotSize = readSubmittedLotSize();
         TimeoutException lastError = null;
         for (By locator : submitDirectionLocators(direction)) {
             try {
                 // Submit CTA is the full-width bar with exact content-desc "BUY" / "SELL", not the quote chip "BUY, 4312, .32".
                 abs.tapBottomMost(locator, 10);
+                storeSubmittedLotSize(submittedLotSize);
                 System.out.println("Tapped submit direction button: " + direction);
                 return;
             } catch (TimeoutException e) {
@@ -1280,6 +1287,33 @@ public class AppInstrumentDetailsPage {
         throw lastError != null
                 ? lastError
                 : new TimeoutException("Submit direction button was not visible: " + direction);
+    }
+
+    private String readSubmittedLotSize() {
+        try {
+            String text = getInputFieldValue("Lots");
+            String canonical = SymbolLotSizeStore.canonicalLotSize(text);
+            if (canonical == null) {
+                getPageElement.logInfo("Skipped symbol lot size store because Lots value is blank or invalid: " + text);
+                return null;
+            }
+            lotSize = canonical;
+            return canonical;
+        } catch (RuntimeException e) {
+            getPageElement.logInfo("Could not read Lots before submit: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private void storeSubmittedLotSize(String submittedLotSize) {
+        if (submittedLotSize == null) {
+            return;
+        }
+        try {
+            SymbolLotSizeStore.save(BaseTest.productEntity, AppMarketsPage.tradeSymbol, submittedLotSize);
+        } catch (RuntimeException e) {
+            getPageElement.logInfo("Could not store symbol lot size after submit: " + e.getMessage());
+        }
     }
 
     private List<By> submitDirectionLocators(String direction) {
@@ -1585,8 +1619,21 @@ public class AppInstrumentDetailsPage {
             toggleOnPendingOrder();
             return;
         }
+        // Buy Stop / Buy Limit chips must be recorded before the price step. "Limit / Stop Order" contains "stop" and stays unset.
+        if (isPendingSideChip(text)) {
+            stopOrderType = text;
+            tapOptionChip(text, "Stop limit option");
+            return;
+        }
         openOrderTypePicker(text);
         clickOrderTypeOption(text);
+    }
+
+    private boolean isPendingSideChip(String orderType) {
+        return switch (orderType.toLowerCase(Locale.ROOT)) {
+            case "buy stop", "sell stop", "buy limit", "sell limit" -> true;
+            default -> false;
+        };
     }
 
     private boolean isEiehk() {

@@ -62,8 +62,13 @@ public class GetPageElement {
         capturePageSource();
     }
 
+    public By positionDetailsTitle() {
+        return By.xpath("//*[@text='Position Details' or @content-desc='Position Details'"
+                + " or @text='Open Position Details' or @content-desc='Open Position Details']");
+    }
+
     public void waitAndCapturePositionDetails() {
-        waitAndCapture(By.xpath("//*[@text='Position Details']"), 10);
+        waitAndCapture(positionDetailsTitle(), 10);
         waitForLabel("Direction");
         capturePageSource();
     }
@@ -326,6 +331,7 @@ public class GetPageElement {
                 "Estimated Margin",
                 "Est. Margin",
                 "Position Details",
+                "Open Position Details",
                 "Edit Position",
                 "Close Position",
                 "Order Type",
@@ -601,12 +607,25 @@ public class GetPageElement {
         return pickDirectionBesideLabel(labelBoundsFromPageSource("Direction"), directionHitsFromPageSource());
     }
 
+    // EGM titles the screen Open Position Details. Other entities use Position Details.
+    private int detailsHeaderOffset(String source) {
+        int openTitle = source.indexOf("text=\"Open Position Details\"");
+        if (openTitle >= 0) {
+            return openTitle;
+        }
+        int openDesc = source.indexOf("content-desc=\"Open Position Details\"");
+        if (openDesc >= 0) {
+            return openDesc;
+        }
+        return source.indexOf("text=\"Position Details\"");
+    }
+
     private String directionBetweenAdjacentLabels() {
         String source = pageSource();
         if (source == null || source.isBlank()) {
             return null;
         }
-        int headerAt = source.indexOf("text=\"Position Details\"");
+        int headerAt = detailsHeaderOffset(source);
         String section = headerAt >= 0 ? source.substring(headerAt) : source;
         String nextLabel = nextKnownLabelIn(section, "Direction");
         if (nextLabel == null) {
@@ -775,6 +794,7 @@ public class GetPageElement {
             return null;
         }
         for (String header : Arrays.asList(
+                "Open Position Details",
                 "Position Details",
                 "Edit Position",
                 "Pending Order Details",
@@ -1704,6 +1724,7 @@ public class GetPageElement {
     private Rect detailsHeaderBounds() {
         int maxHeaderTop = (int) (screenHeight() * 0.32);
         for (String header : Arrays.asList(
+                "Open Position Details",
                 "Position Details",
                 "Edit Position",
                 "Pending Order Details",

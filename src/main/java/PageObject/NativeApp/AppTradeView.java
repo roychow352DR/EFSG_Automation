@@ -45,6 +45,7 @@ public class AppTradeView {
     private final AppiumDriver driver;
     private final MobileAbstractComponents abs;
     private final GetPageElement getPageElement;
+    private Integer egmOpenCardsBeforeClose;
     public static String stopLossPrice;
     public static String stopOrderPrice;
     public static String stopOrderType;
@@ -628,14 +629,19 @@ public class AppTradeView {
 
 
     public String getPositionValueByLabel(String label, String symbolDecimal) {
-        getPageElement.waitAndCaptureIfNeeded(By.xpath("//*[@text='Position Details']"), 10);
+        getPageElement.waitAndCaptureIfNeeded(getPageElement.positionDetailsTitle(), 10);
         String uiLabel = getPageElement.mapPositionDetailsLabel(label);
         String rawValue = getPageElement.readLabelValueFast(uiLabel);
         if (rawValue == null || rawValue.isBlank()) {
             throw new NoSuchElementException("Could not find value in hierarchy for label: " + uiLabel);
         }
         getPageElement.logInfo("Resolved raw value for " + uiLabel + ": " + rawValue);
-        return getPageElement.normalizeByLabel(label, rawValue.trim(), symbolDecimal);
+        String normalized = getPageElement.normalizeByLabel(label, rawValue.trim(), symbolDecimal);
+        // EGM prints Buy/Sell. Other entities print BUY/SELL. Compare both as uppercase.
+        if ("Direction".equals(label) && normalized != null) {
+            return normalized.toUpperCase(Locale.ROOT);
+        }
+        return normalized;
     }
 
     public void waitForPositionDetails() {
@@ -832,6 +838,10 @@ public class AppTradeView {
         if (isEditOrModifyUiVisible()) {
             return;
         }
+        if (isEgm() && !isPendingOrderFlow()) {
+            openEgmModifyPosition();
+            return;
+        }
         revealListForCurrentOrder();
         waitForFirstListRowReady();
         waitForOpenPositionRow();
@@ -934,6 +944,7 @@ public class AppTradeView {
         }
         if (headerTitleInTree("Close Position") || bottomActionLabelPresent("Close Position")
                 || headerTitleInTree("Position Details") || headerTitleInTree("Pending Order Details")
+                || headerVisibleByBounds("Open Position Details")
                 || isPageTitleVisible("Close Position") || isPageTitleVisible("Position Details")
                 || isPageTitleVisible("Pending Order Details")) {
             tapBackChevron();
@@ -1082,6 +1093,10 @@ public class AppTradeView {
         if (detailsFormVisible()) {
             return;
         }
+        if (isEgm() && !isPendingOrderFlow()) {
+            openEgmPositionDetails();
+            return;
+        }
         waitForFirstListRow();
         if (openRowAction("detail", this::detailsFormVisible)) {
             return;
@@ -1160,6 +1175,7 @@ public class AppTradeView {
                 "//*[contains(@text,'Order Detail') or contains(@content-desc,'Order Detail')"
                         + " or @text='Position Details' or @content-desc='Position Details'"
                         + " or @text='Position Detail' or @content-desc='Position Detail'"
+                        + " or @text='Open Position Details' or @content-desc='Open Position Details'"
                         + " or @text='Target Price' or @text='Product Name' or @text='Cancel Order']"
         )).isEmpty()) {
             return true;
@@ -1295,7 +1311,7 @@ public class AppTradeView {
 
     private void waitForFirstListRow(int seconds) {
         try {
-            if (resolveTradeRowBounds() != null) {
+            if (listRowReady()) {
                 return;
             }
         } catch (StaleElementReferenceException ignored) {
@@ -1303,9 +1319,16 @@ public class AppTradeView {
         try {
             new WebDriverWait(driver, Duration.ofSeconds(Math.max(1, seconds)))
                     .ignoring(StaleElementReferenceException.class)
-                    .until(d -> resolveTradeRowBounds() != null);
+                    .until(d -> listRowReady());
         } catch (TimeoutException ignored) {
         }
+    }
+
+    private boolean listRowReady() {
+        if (resolveTradeRowBounds() != null) {
+            return true;
+        }
+        return isEgm() && topEgmCloseButton() != null;
     }
 
     private Point firstRowCtaPoint(String buttonName) {
@@ -1679,6 +1702,7 @@ public class AppTradeView {
         if (!(driver instanceof AndroidDriver)) {
             return;
         }
+        egmOpenCardsBeforeClose = null;
         // A previous Android BACK can leave EIEHK on the launcher. Bring it forward before tapping close.
         abs.bringAppToForeground();
         hideAndroidKeyboard();
@@ -1698,6 +1722,10 @@ public class AppTradeView {
         }
         if (onPortfolioForClose()) {
             closeOpenPositionFromPortfolio();
+            return;
+        }
+        if (isEgm()) {
+            closeEgmPositionFromTradeList();
             return;
         }
         waitUntilTradeListVisible();
@@ -1743,6 +1771,409 @@ public class AppTradeView {
             throw new TimeoutException("Close Position page did not open after tapping the close CTA");
         }
         submitOpenClosePosition();
+    }
+
+    private boolean isEgm() {
+        return "EGM".equalsIgnoreCase(BaseTest.productEntity);
+    }
+
+    // EGM cards show a Buy/Sell label, a Lots value, and a Close button. The Buy label is taller than the 56px cap used for icon rows.
+    private void closeEgmPositionFromTradeList() {
+        if (topEgmCloseButton() == null) {
+            tapListTab("Positions");
+            Point openPositions = compactTabPoint("Open Positions");
+            if (openPositions != null) {
+                getPageElement.logInfo("Tapping Open Positions before EGM close");
+                abs.tapAt(openPositions.getX(), openPositions.getY());
+            }
+        }
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> topEgmCloseButton() != null);
+        } catch (TimeoutException e) {
+            throw new TimeoutException("EGM open position card was not visible");
+        }
+        egmOpenCardsBeforeClose = countEgmOpenPositionCards();
+        WebElement closeButton = topEgmCloseButton();
+        getPageElement.logInfo("Tapping EGM Close on the open position card. cards=" + egmOpenCardsBeforeClose);
+        abs.tapElement(closeButton);
+        if (!isClosePositionPageOpen(8)) {
+            WebElement retry = topEgmCloseButton();
+            if (retry != null) {
+                getPageElement.logInfo("Retrying EGM Close on the open position card");
+                abs.tapElement(retry);
+            }
+        }
+        if (!isClosePositionPageOpen(5)) {
+            throw new TimeoutException("Close Position page did not open after tapping the close CTA");
+        }
+        submitOpenClosePosition();
+    }
+
+    private int countEgmOpenPositionCards() {
+        Set<Integer> rows = new TreeSet<>();
+        for (WebElement button : egmCloseButtons()) {
+            int[] box = visibleBox(button);
+            if (box == null) {
+                continue;
+            }
+            rows.add(Math.round(box[1] / 24f) * 24);
+        }
+        return rows.size();
+    }
+
+    private WebElement topEgmCloseButton() {
+        return topEgmCardButton("Close");
+    }
+
+    private WebElement topEgmCardButton(String contentDesc) {
+        WebElement best = null;
+        int bestY = Integer.MAX_VALUE;
+        for (WebElement button : egmCardButtons(contentDesc)) {
+            int[] box = visibleBox(button);
+            if (box == null || box[1] >= bestY) {
+                continue;
+            }
+            bestY = box[1];
+            best = button;
+        }
+        return best;
+    }
+
+    private List<WebElement> egmCloseButtons() {
+        return egmCardButtons("Close");
+    }
+
+    private List<WebElement> egmCardButtons(String contentDesc) {
+        List<WebElement> buttons = new ArrayList<>();
+        int minY = listAreaTopY();
+        for (WebElement button : safeFindElements(By.xpath(
+                "//android.view.ViewGroup[@content-desc='" + contentDesc + "']"))) {
+            try {
+                // RN ViewGroups often report isDisplayed false and getLocation 0,0. Bounds identify the control.
+                int[] box = visibleBox(button);
+                if (!boxOnScreen(box)) {
+                    continue;
+                }
+                int height = box[3] - box[1];
+                int width = box[2] - box[0];
+                if (box[1] < minY || height < px(28) || width < px(80)) {
+                    continue;
+                }
+                if (egmCloseBelongsToPositionCard(box[1], box[3])) {
+                    buttons.add(button);
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return buttons;
+    }
+
+    // EGM open-position cards have no detail icon. The detail control is the unlabeled chevron beside Current.
+    private void openEgmPositionDetails() {
+        revealEgmOpenPositionsIfNeeded(topEgmDetailChevron() != null);
+        WebElement chevron = waitForEgmDetailChevron();
+        getPageElement.logInfo("Tapping EGM detail chevron on the open position card");
+        abs.tapElement(chevron);
+        if (waitForDetailsForm(8)) {
+            return;
+        }
+        WebElement retry = topEgmDetailChevron();
+        if (retry != null) {
+            getPageElement.logInfo("Retrying EGM detail chevron");
+            abs.tapElement(retry);
+        }
+        if (!waitForDetailsForm(5)) {
+            throw new TimeoutException("Details page did not open after tapping the detail CTA");
+        }
+    }
+
+    // EGM labels the edit control Modify. It opens Edit Position for an open position.
+    private void openEgmModifyPosition() {
+        revealEgmOpenPositionsIfNeeded(topEgmCardButton("Modify") != null);
+        WebElement modify;
+        try {
+            modify = new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> topEgmCardButton("Modify"));
+        } catch (TimeoutException e) {
+            throw new TimeoutException("EGM Modify button was not visible");
+        }
+        getPageElement.logInfo("Tapping EGM Modify on the open position card");
+        abs.tapElement(modify);
+        if (isEditOrModifyOpen(8)) {
+            return;
+        }
+        WebElement retry = topEgmCardButton("Modify");
+        if (retry != null) {
+            getPageElement.logInfo("Retrying EGM Modify on the open position card");
+            abs.tapElement(retry);
+        }
+        if (!isEditOrModifyOpen(5)) {
+            throw new TimeoutException("Edit or Modify page did not open after tapping the edit CTA");
+        }
+    }
+
+    private void revealEgmOpenPositionsIfNeeded(boolean targetVisible) {
+        if (targetVisible) {
+            return;
+        }
+        tapListTab("Positions");
+        Point openPositions = compactTabPoint("Open Positions");
+        if (openPositions != null) {
+            getPageElement.logInfo("Tapping Open Positions before EGM row action");
+            abs.tapAt(openPositions.getX(), openPositions.getY());
+        }
+    }
+
+    private WebElement waitForEgmDetailChevron() {
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> topEgmDetailChevron());
+        } catch (TimeoutException e) {
+            throw new TimeoutException("EGM position detail chevron was not visible");
+        }
+    }
+
+    private boolean waitForDetailsForm(int seconds) {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> detailsFormVisible());
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    private WebElement topEgmDetailChevron() {
+        WebElement best = null;
+        int bestY = Integer.MAX_VALUE;
+        int minX = (int) (driver.manage().window().getSize().getWidth() * 0.75);
+        for (WebElement chevron : safeFindElements(By.xpath(
+                "//android.view.ViewGroup[@clickable='true'][.//com.horcrux.svg.SvgView]"))) {
+            try {
+                String desc = elementAttribute(chevron, "content-desc");
+                if (desc != null && !desc.isBlank()) {
+                    continue;
+                }
+                int[] box = visibleBox(chevron);
+                if (!boxOnScreen(box) || box[0] < minX) {
+                    continue;
+                }
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                // The observed chevron is about 24x42 px, smaller than the labeled Modify and Close buttons.
+                if (width < 8 || width > 96 || height < 8 || height > 96) {
+                    continue;
+                }
+                if (!egmCloseBelongsToPositionCard(box[1], box[3])
+                        || !egmChevronBesideCurrent(box)
+                        || insideEgmActionButton(box)) {
+                    continue;
+                }
+                if (box[1] < bestY) {
+                    bestY = box[1];
+                    best = chevron;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
+    }
+
+    // The detail chevron sits on the Current row, to the right of that label.
+    private boolean egmChevronBesideCurrent(int[] chevron) {
+        int centerY = (chevron[1] + chevron[3]) / 2;
+        for (WebElement label : safeFindElements(By.xpath(
+                "//*[@text='Current' or @content-desc='Current']"))) {
+            try {
+                int[] box = visibleBox(label);
+                if (!boxOnScreen(box)) {
+                    continue;
+                }
+                if (centerY >= box[1] - px(12) && centerY <= box[3] + px(12) && chevron[0] >= box[0]) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return false;
+    }
+
+    private boolean insideEgmActionButton(int[] box) {
+        for (WebElement button : safeFindElements(By.xpath(
+                "//android.view.ViewGroup[@content-desc='Modify' or @content-desc='Close']"))) {
+            try {
+                int[] action = visibleBox(button);
+                if (action == null) {
+                    continue;
+                }
+                if (box[0] >= action[0] && box[2] <= action[2]
+                        && box[1] >= action[1] && box[3] <= action[3]) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return false;
+    }
+
+    private void leaveEgmPositionDetails() {
+        if (!isPositionDetailsOpen()) {
+            return;
+        }
+        // Header back only. tapBack() also sends Android BACK when the footer is hidden,
+        // which would leave the trade view before the card Close can be tapped.
+        tapBackChevron();
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(5))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> !isPositionDetailsOpen());
+            return;
+        } catch (TimeoutException ignored) {
+            pressAndroidBack();
+        }
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(5))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> !isPositionDetailsOpen());
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Open Position Details stayed open after tapping back");
+        }
+    }
+
+    private boolean boxOnScreen(int[] box) {
+        if (box == null) {
+            return false;
+        }
+        Dimension window = driver.manage().window().getSize();
+        return box[2] > box[0]
+                && box[3] > box[1]
+                && box[2] > 0
+                && box[0] < window.getWidth()
+                && box[3] > 0
+                && box[1] < window.getHeight();
+    }
+
+    private boolean egmCloseBelongsToPositionCard(int buttonTop, int buttonBottom) {
+        int bandTop = buttonTop - px(180);
+        int bandBottom = buttonBottom + px(24);
+        boolean direction = false;
+        boolean lots = false;
+        for (WebElement label : safeFindElements(By.xpath(
+                "//*[@text='Buy' or @text='Sell' or @text='BUY' or @text='SELL' or @text='Lots'"
+                        + " or @content-desc='Buy' or @content-desc='Sell' or @content-desc='BUY'"
+                        + " or @content-desc='SELL' or @content-desc='Lots']"))) {
+            try {
+                int[] box = visibleBox(label);
+                if (!boxOnScreen(box) || box[1] < bandTop || box[1] > bandBottom) {
+                    continue;
+                }
+                String text = visibleLabel(label);
+                if ("Lots".equalsIgnoreCase(text)) {
+                    lots = true;
+                } else if (isEgmDirectionLabel(text, box)) {
+                    direction = true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return direction && lots;
+    }
+
+    private boolean isEgmDirectionLabel(String text, int[] box) {
+        if (text == null || !text.matches("(?i)(buy|sell)")) {
+            return false;
+        }
+        int width = box[2] - box[0];
+        int height = box[3] - box[1];
+        if (width <= 0 || height < 8 || height > px(48)) {
+            return false;
+        }
+        int maxWidth = (int) (driver.manage().window().getSize().getWidth() * 0.45);
+        return width <= maxWidth;
+    }
+
+    private void confirmEgmCloseIfPrompted() {
+        By overlay = By.xpath("//android.view.ViewGroup[@resource-id='RNE__Overlay']");
+        boolean overlayVisible = false;
+        for (WebElement element : safeFindElements(overlay)) {
+            try {
+                if (boxOnScreen(visibleBox(element))) {
+                    overlayVisible = true;
+                    break;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        if (!overlayVisible) {
+            return;
+        }
+        By confirm = By.xpath(
+                "//android.view.ViewGroup[@resource-id='RNE__Overlay']"
+                        + "//*[@text='Close Position' or @content-desc='Close Position'"
+                        + " or @text='Confirm' or @content-desc='Confirm'"
+                        + " or @text='OK' or @text='Yes']");
+        try {
+            abs.tapBottomMost(confirm, 2);
+            getPageElement.logInfo("Confirmed EGM close position dialogue");
+        } catch (TimeoutException e) {
+            getPageElement.logInfo("EGM close overlay was visible without a confirm control");
+        }
+    }
+
+    private void waitUntilEgmCloseFinished() {
+        Integer cardsBeforeClose = egmOpenCardsBeforeClose;
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(20))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        confirmEgmCloseIfPrompted();
+                        if (egmClosePositionStillOpen()) {
+                            return false;
+                        }
+                        if (cardsBeforeClose == null) {
+                            return true;
+                        }
+                        return countEgmOpenPositionCards() < cardsBeforeClose;
+                    });
+        } catch (TimeoutException e) {
+            throw new TimeoutException("EGM position card was still visible after submitting Close Position");
+        }
+        getPageElement.logInfo("EGM close finished. cardsBefore=" + cardsBeforeClose
+                + " cardsAfter=" + countEgmOpenPositionCards());
+    }
+
+    private boolean egmClosePositionStillOpen() {
+        Dimension window = driver.manage().window().getSize();
+        int headerMax = (int) (window.getHeight() * 0.45);
+        int actionMin = (int) (window.getHeight() * 0.55);
+        for (WebElement label : safeFindElements(By.xpath(
+                "//*[@text='Close Position' or @content-desc='Close Position']"))) {
+            try {
+                int[] box = visibleBox(label);
+                if (!boxOnScreen(box)) {
+                    continue;
+                }
+                if (box[1] < headerMax || box[1] >= actionMin) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        for (WebElement overlay : safeFindElements(By.xpath(
+                "//android.view.ViewGroup[@resource-id='RNE__Overlay']"))) {
+            try {
+                if (boxOnScreen(visibleBox(overlay))) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return false;
     }
 
     private boolean confirmedOnEditPosition() {
@@ -2701,6 +3132,11 @@ public class AppTradeView {
             return;
         }
         if (isPositionDetailsOpen() && !positionDetailsHasCloseCta()) {
+            if (isEgm()) {
+                leaveEgmPositionDetails();
+                closeEgmPositionFromTradeList();
+                return;
+            }
             closePositionFromOpenPositionsTab();
             return;
         }
@@ -2803,10 +3239,32 @@ public class AppTradeView {
         if (AppSettingPage.isTradeConfirmNeeded) {
             confirmClosePositionDialogue();
         }
+        if (isEgm()) {
+            confirmEgmCloseIfPrompted();
+            waitUntilEgmCloseFinished();
+        }
     }
 
     private boolean isPositionDetailsOpen() {
-        return isHeaderPresent("Position Details") || isHeaderPresent("Position Detail");
+        return isHeaderPresent("Position Details")
+                || isHeaderPresent("Position Detail")
+                || headerVisibleByBounds("Open Position Details");
+    }
+
+    // RN titles often report location 0,0. Bounds keep the EGM header check on the real control.
+    private boolean headerVisibleByBounds(String title) {
+        int maxHeaderY = (int) (driver.manage().window().getSize().getHeight() * 0.40);
+        for (WebElement label : safeFindElements(By.xpath(
+                "//*[@text='" + title + "' or @content-desc='" + title + "']"))) {
+            try {
+                int[] box = visibleBox(label);
+                if (boxOnScreen(box) && box[1] < maxHeaderY) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return false;
     }
 
     public List<String> stopOrderConfirmationPageValues() {
@@ -3155,6 +3613,7 @@ public class AppTradeView {
     private boolean isOnPageWithBackNavigation() {
         return isEditPositionUiVisible()
                 || headerTitleInTree("Position Details")
+                || headerVisibleByBounds("Open Position Details")
                 || headerTitleInTree("Pending Order Details")
                 || headerTitleInTree("Close Position")
                 || headerTitleInTree("Modify Order")
@@ -3876,6 +4335,12 @@ public class AppTradeView {
     }
 
     private int countVisiblePositionRows() {
+        if (isEgm()) {
+            int fromCards = countEgmOpenPositionCards();
+            if (fromCards > 0) {
+                return fromCards;
+            }
+        }
         int fromDirection = countDirectionLabelsInList();
         if (fromDirection > 0) {
             return fromDirection;
