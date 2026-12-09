@@ -16,6 +16,7 @@ public class TradeSymbolConfig {
             case "XAGUSD" -> "3";
             case "RKGCNH" -> "2";
             case "HKGHKD" -> "0";
+            case "GBPUSD" -> "5";
             default -> "";
         };
     }
