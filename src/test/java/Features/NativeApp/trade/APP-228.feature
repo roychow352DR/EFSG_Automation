@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
     Scenario: User sees Buy Stop order Confirmation page info based on the input values in previous page
       Given the user launch the app
       And the user logs in on the App login page

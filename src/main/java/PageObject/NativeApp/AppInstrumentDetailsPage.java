@@ -47,6 +47,8 @@ public class AppInstrumentDetailsPage {
     public static String estMargin;
     public static String expectedContractValue;
     public static boolean SCROLLED = false;
+    // Supported symbols accept at most 10 lots. A quote such as 3801.03 is above this ceiling.
+    private static final BigDecimal MAX_ACCEPTED_LOT_SIZE = new BigDecimal("100");
 
     public static void resetCapturedOrderValues() {
         stopLossPrice = null;
@@ -335,6 +337,10 @@ public class AppInstrumentDetailsPage {
         List<By> locators = new ArrayList<>();
         locators.add(By.xpath("//android.widget.TextView[contains(@text,'Take Profit') and contains(@text,'Stop Loss')]"));
         locators.add(By.xpath("//*[contains(@text,'Take Profit') and contains(@text,'Stop Loss')]"));
+        // EGM puts "Take Profit & Stop Loss" on the row content-desc. Tap the right side of that row.
+        locators.add(By.xpath(
+                "//*[contains(@content-desc,'Take Profit') and contains(@content-desc,'Stop Loss')]"
+        ));
         // Skip the generic Switch when Pending Order is on screen. That switch is above Take Profit.
         if (driver.findElements(PENDING_ORDER_SWITCH).isEmpty()) {
             locators.add(By.xpath("//android.widget.Switch"));
@@ -1291,17 +1297,91 @@ public class AppInstrumentDetailsPage {
 
     private String readSubmittedLotSize() {
         try {
-            String text = getInputFieldValue("Lots");
+            revealLotsField();
+            String text = onScreenLotsFieldText();
             String canonical = SymbolLotSizeStore.canonicalLotSize(text);
-            if (canonical == null) {
-                getPageElement.logInfo("Skipped symbol lot size store because Lots value is blank or invalid: " + text);
-                return null;
+            if (!isAcceptedLotSize(canonical)) {
+                getPageElement.logInfo("Ignored Lots read because it is blank or not a lot size: " + text);
+                return capturedLotSize();
             }
             lotSize = canonical;
             return canonical;
         } catch (RuntimeException e) {
             getPageElement.logInfo("Could not read Lots before submit: " + e.getMessage());
+            return capturedLotSize();
+        }
+    }
+
+    // APP-228 scrolls the ticket to Take Profit before submit, which leaves Lots above the viewport.
+    private void revealLotsField() {
+        for (int swipe = 0; swipe < 3; swipe++) {
+            if (visibleLotsFieldLabel() != null) {
+                return;
+            }
+            abs.swipe(driver, MobileAbstractComponents.Direction.DOWN, 600);
+        }
+    }
+
+    private String onScreenLotsFieldText() {
+        WebElement label = visibleLotsFieldLabel();
+        if (label == null) {
+            throw new NoSuchElementException("Lots label was not visible before submit");
+        }
+        WebElement field = nearestEditField(label);
+        if (field == null) {
+            throw new NoSuchElementException("Could not resolve Lots EditText from the visible label");
+        }
+        String text = field.getText();
+        return text == null ? "" : text.trim();
+    }
+
+    private WebElement visibleLotsFieldLabel() {
+        Dimension window = driver.manage().window().getSize();
+        int minY = (int) (window.getHeight() * 0.08);
+        int maxY = (int) (window.getHeight() * 0.92);
+        WebElement best = null;
+        long bestArea = Long.MAX_VALUE;
+        // EBL_MT5 uses TextView text. EGM puts Lots / Lot on content-desc.
+        for (WebElement label : driver.findElements(By.xpath(
+                "//*[@text='Lots' or @text='Lot' or @text='Lot Size'"
+                        + " or @content-desc='Lots' or @content-desc='Lot' or @content-desc='Lot Size']"))) {
+            int[] box = parseBounds(elementAttribute(label, "bounds"));
+            if (box == null || box[2] <= box[0] || box[3] <= box[1]) {
+                continue;
+            }
+            int centerY = (box[1] + box[3]) / 2;
+            if (centerY <= minY || centerY >= maxY) {
+                continue;
+            }
+            long area = (long) (box[2] - box[0]) * (box[3] - box[1]);
+            if (area >= bestArea) {
+                continue;
+            }
+            bestArea = area;
+            best = label;
+        }
+        return best;
+    }
+
+    private String capturedLotSize() {
+        String canonical = SymbolLotSizeStore.canonicalLotSize(lotSize);
+        if (!isAcceptedLotSize(canonical)) {
+            getPageElement.logInfo(
+                    "Skipped symbol lot size store because captured Lots value is blank or not a lot size: " + lotSize);
             return null;
+        }
+        return canonical;
+    }
+
+    private boolean isAcceptedLotSize(String canonical) {
+        if (canonical == null) {
+            return false;
+        }
+        try {
+            BigDecimal value = new BigDecimal(canonical);
+            return value.compareTo(BigDecimal.ZERO) > 0 && value.compareTo(MAX_ACCEPTED_LOT_SIZE) < 0;
+        } catch (NumberFormatException e) {
+            return false;
         }
     }
 
@@ -1649,12 +1729,23 @@ public class AppInstrumentDetailsPage {
         return lower.contains("limit") && lower.contains("stop");
     }
 
+    // EGM keeps Limit / Stop Order, Lots, and Take Profit & Stop Loss on content-desc.
+    // React Native text often reports location 0,0, so isDisplayed() misses a ticket that is on screen.
+    private static final By ORDER_TICKET_MARKER = By.xpath(
+            "//*[contains(@text,'Market Order') or contains(@text,'Limit / Stop Order')"
+                    + " or @text='Lots' or @text='Lot'"
+                    + " or contains(@content-desc,'Market Order') or contains(@content-desc,'Limit / Stop Order')"
+                    + " or @content-desc='Lots' or @content-desc='Lot'"
+                    + " or (contains(@text,'Take Profit') and contains(@text,'Stop Loss'))"
+                    + " or (contains(@content-desc,'Take Profit') and contains(@content-desc,'Stop Loss'))]"
+    );
+
     private void waitForOrderTicket() {
         try {
+            abs.dismissAndroidKeyboardSafely();
             new WebDriverWait(driver, Duration.ofSeconds(15))
-                    .until(ExpectedConditions.visibilityOfElementLocated(By.xpath(
-                            "//android.widget.TextView[@text='Market Order' or @text='Limit / Stop Order' or @text='Lots' or @text='Lot']"
-                    )));
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isLocatorShown(ORDER_TICKET_MARKER));
         } catch (TimeoutException e) {
             throw new TimeoutException("Order ticket was not visible", e);
         }
