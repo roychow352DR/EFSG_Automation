@@ -53,6 +53,8 @@ public class MobileDriver {
     // Package is entity-specific; the RN launcher class is still CopyMaster MainActivity.
     private static final String ANDROID_LAUNCH_ACTIVITY = "com.mfinance.copymaster.MainActivity";
     private static final Duration WDA_LAUNCH_TIMEOUT = Duration.ofSeconds(20);
+    private static final String UIAUTOMATOR2_SERVER_PACKAGE = "io.appium.uiautomator2.server";
+    private static final String UIAUTOMATOR2_SERVER_TEST_PACKAGE = "io.appium.uiautomator2.server.test";
     private static final String IOS_BUNDLE_ID = "com.efsg.eiehktrading.ios.sit";
     private static final String IOS_DEEPLINK = "eunify.eiehk.uat://app/tabDirectory?screen=Tab_Me";
 
@@ -226,6 +228,35 @@ public class MobileDriver {
         }
         throw new IllegalStateException("Multiple Android devices are online: " + online
                 + ". Pass -Dudid=<serial> to select the device.");
+    }
+
+    /**
+     * UiAutomator2 can be reused only when both server packages are already on the device.
+     * A missing package must be installed by Appium.
+     */
+    private boolean canReuseUiAutomator2Server(String serial) {
+        boolean serverInstalled = isAndroidPackageInstalled(serial, UIAUTOMATOR2_SERVER_PACKAGE);
+        boolean testInstalled = isAndroidPackageInstalled(serial, UIAUTOMATOR2_SERVER_TEST_PACKAGE);
+        if (serverInstalled && testInstalled) {
+            System.out.println("Reusing installed UiAutomator2 server");
+            return true;
+        }
+        System.out.println("UiAutomator2 server is not installed; Appium will install it");
+        return false;
+    }
+
+    private boolean isAndroidPackageInstalled(String serial, String packageName) {
+        try {
+            String output = runAdb("-s", serial, "shell", "pm", "path", packageName);
+            return output.contains("package:");
+        } catch (IllegalStateException e) {
+            String message = String.valueOf(e.getMessage());
+            if (message.contains("exited 1")) {
+                return false;
+            }
+            System.err.println("Could not query Android package " + packageName + ": " + message);
+            return false;
+        }
     }
 
     private static String runAdb(String... args) {
@@ -539,8 +570,7 @@ public class MobileDriver {
         // still being created. Install during creation, then activate afterwards.
         aosOptions.setCapability("autoLaunch", false);
         aosOptions.setCapability("appWaitForLaunch", false);
-        // Reuse the UiAutomator2 server already installed on the device.
-        aosOptions.setCapability("skipServerInstallation", true);
+        aosOptions.setCapability("skipServerInstallation", canReuseUiAutomator2Server(serial));
         aosOptions.setNewCommandTimeout(Duration.ofSeconds(300));
         aosOptions.setCapability("appium:uiautomator2ServerLaunchTimeout", ANDROID_ADB_TIMEOUT_MS);
         aosOptions.setCapability("appium:uiautomator2ServerInstallTimeout", ANDROID_ADB_TIMEOUT_MS);
