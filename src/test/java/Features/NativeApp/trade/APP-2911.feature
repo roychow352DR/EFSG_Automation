@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest @EGM
     Scenario: The take profit price decreased by 1 point on the edit position page after minus button is tapped
       Given the user launch the app
       And the user logs in on the App login page

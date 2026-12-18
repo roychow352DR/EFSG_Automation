@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
     Scenario: The stop loss price of market order is populate to the input field after minus button is tapped
       Given the user launch the app
       And the user logs in on the App login page

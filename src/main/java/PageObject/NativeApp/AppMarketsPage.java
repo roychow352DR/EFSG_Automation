@@ -1,13 +1,13 @@
 package PageObject.NativeApp;
 
 import AbstractComponent.MobileAbstractComponents;
-import io.appium.java_client.AppiumBy;
 import io.appium.java_client.AppiumDriver;
 import io.appium.java_client.android.AndroidDriver;
 import io.appium.java_client.android.nativekey.AndroidKey;
 import io.appium.java_client.android.nativekey.KeyEvent;
 import io.appium.java_client.android.nativekey.KeyEventMetaModifier;
 import org.openqa.selenium.By;
+import org.openqa.selenium.Dimension;
 import org.openqa.selenium.StaleElementReferenceException;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebElement;
@@ -18,8 +18,13 @@ import utils.GetPageElement;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class AppMarketsPage {
+
+    private static final int MAX_SYMBOL_SCROLLS = 12;
+    private static final Pattern ANDROID_BOUNDS = Pattern.compile("\\[(-?\\d+),(-?\\d+)]\\[(-?\\d+),(-?\\d+)]");
 
     private static final By INSTRUMENT_TICKET = By.xpath(
             "//*[@text='Lot Size' or @content-desc='Lot Size'"
@@ -68,17 +73,15 @@ public class AppMarketsPage {
             return;
         }
         waitForMarketsList();
+        scrollDownUntilSymbolDisplayed(symbol);
         TimeoutException lastError = null;
-        for (int pass = 0; pass < 4; pass++) {
-            for (By locator : symbolLocators(symbol)) {
-                try {
-                    abs.tapVisible(locator, pass == 0 ? 10 : 4);
-                    return;
-                } catch (TimeoutException e) {
-                    lastError = e;
-                }
+        for (By locator : symbolLocators(symbol)) {
+            try {
+                abs.tapVisible(locator, 4);
+                return;
+            } catch (TimeoutException e) {
+                lastError = e;
             }
-            scrollSymbolIntoView(symbol);
         }
         throw lastError != null
                 ? lastError
@@ -110,14 +113,74 @@ public class AppMarketsPage {
         }
     }
 
-    private void scrollSymbolIntoView(String symbol) {
-        try {
-            driver.findElement(AppiumBy.androidUIAutomator(
-                    "new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView("
-                            + "new UiSelector().text(\"" + symbol + "\"))"
-            ));
-        } catch (Exception e) {
+    private void scrollDownUntilSymbolDisplayed(String symbol) {
+        By exactSymbol = By.xpath("//android.widget.TextView[@text=\"" + symbol + "\"]");
+        if (waitUntilSymbolDisplayed(exactSymbol, 2)) {
+            return;
+        }
+        getPageElement.logInfo("Symbol " + symbol + " is off-screen; scrolling the markets list down");
+        for (int swipe = 1; swipe <= MAX_SYMBOL_SCROLLS; swipe++) {
             abs.swipeUp(driver);
+            abs.sleep(300);
+            if (isSymbolDisplayed(exactSymbol)) {
+                getPageElement.logInfo("Symbol " + symbol + " is displayed after " + swipe + " scroll(s)");
+                return;
+            }
+        }
+        throw new TimeoutException("Symbol was not displayed after scrolling down: " + symbol);
+    }
+
+    private boolean waitUntilSymbolDisplayed(By locator, int seconds) {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isSymbolDisplayed(locator));
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    private boolean isSymbolDisplayed(By locator) {
+        Dimension window;
+        try {
+            window = driver.manage().window().getSize();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        for (WebElement element : driver.findElements(locator)) {
+            if (isInsideWindow(element, window)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // UiAutomator bounds can extend outside the app window. A node counts as displayed
+    // only when its center lies inside the window, so a sliver at the edge is scrolled further.
+    private boolean isInsideWindow(WebElement element, Dimension window) {
+        try {
+            String bounds = element.getAttribute("bounds");
+            if (bounds == null || bounds.isBlank() || "null".equalsIgnoreCase(bounds)) {
+                return element.isDisplayed();
+            }
+            Matcher matcher = ANDROID_BOUNDS.matcher(bounds);
+            if (!matcher.find()) {
+                return false;
+            }
+            int left = Integer.parseInt(matcher.group(1));
+            int top = Integer.parseInt(matcher.group(2));
+            int right = Integer.parseInt(matcher.group(3));
+            int bottom = Integer.parseInt(matcher.group(4));
+            if (right <= left || bottom <= top) {
+                return false;
+            }
+            int centerX = (left + right) / 2;
+            int centerY = (top + bottom) / 2;
+            return centerX >= 0 && centerX < window.getWidth()
+                    && centerY >= 0 && centerY < window.getHeight();
+        } catch (StaleElementReferenceException e) {
+            return false;
         }
     }
 

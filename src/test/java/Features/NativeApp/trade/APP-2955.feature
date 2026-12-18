@@ -1,6 +1,6 @@
 Feature: App Trade
 
-  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
   Scenario: Redirect user to the close position page from portfolio page
     Given the user launch the app
     And the user logs in on the App login page

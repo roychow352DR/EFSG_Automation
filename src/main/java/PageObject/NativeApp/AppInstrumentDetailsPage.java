@@ -11,6 +11,7 @@ import org.openqa.selenium.NoSuchElementException;
 import org.openqa.selenium.Point;
 import org.openqa.selenium.StaleElementReferenceException;
 import org.openqa.selenium.TimeoutException;
+import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.FindBy;
 import org.openqa.selenium.support.PageFactory;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -125,6 +127,14 @@ public class AppInstrumentDetailsPage {
 
     @FindBy(xpath = "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]/android.view.ViewGroup[10]")
     WebElement checkboxAos;
+
+    // EGM prints a sentence with a curly apostrophe, not the short "Don't Show Again" label.
+    // The box is the clickable sibling immediately before that sentence inside the overlay.
+    private static final By EGM_DONT_SHOW_AGAIN_CHECKBOX = By.xpath(
+            "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]"
+                    + "//android.widget.TextView[contains(@text,\"show again\")]"
+                    + "/preceding-sibling::android.view.ViewGroup[@clickable=\"true\"][1]"
+    );
 
 //    @FindBy(xpath = "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]/android.view.ViewGroup[2]")
 //    WebElement crossButtonAos;
@@ -1411,11 +1421,12 @@ public class AppInstrumentDetailsPage {
         if (driver instanceof AndroidDriver) {
             if (buttonName.contains("Position") || buttonName.contains("Modify") || buttonName.contains("Cancel Order")) {
                 By overlayButton = By.xpath(
-                        "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]//*[@text=\"" + buttonName + "\"]"
+                        "//android.view.ViewGroup[@resource-id=\"RNE__Overlay\"]"
+                                + "//*[@text=\"" + buttonName + "\" or @content-desc=\"" + buttonName + "\"]"
                 );
                 abs.tapBottomMost(overlayButton, 15);
             } else if (buttonName.equalsIgnoreCase("Don't Show Again")) {
-                checkboxAos.click();
+                tapDontShowAgainCheckbox();
             } else if (buttonName.equalsIgnoreCase("Cross") || buttonName.equalsIgnoreCase("x")) {
                 closeConfirmation();
             } else if (isEgm() && (buttonName.equalsIgnoreCase("BUY") || buttonName.equalsIgnoreCase("SELL"))) {
@@ -1440,12 +1451,23 @@ public class AppInstrumentDetailsPage {
                     String text = lotsEditField().getText();
                     yield text == null ? "" : text.trim();
                 }
-                case "Stop Loss" -> editTextFieldAos.get(1).getText();
-                case "Take Profit" -> editTextFieldAos.getLast().getText();
+                case "Stop Loss", "Take Profit" -> readEditText(tpslEditField(inputFieldName));
                 default -> "";
             };
         }
         return driver.findElements(By.className("android.widget.EditText")).getFirst().getText();
+    }
+
+    private String readEditText(WebElement field) {
+        String text = field.getText();
+        if (text != null && !text.isBlank() && !"null".equalsIgnoreCase(text)) {
+            return text.trim();
+        }
+        String attribute = elementAttribute(field, "text");
+        if (attribute != null && !attribute.isBlank() && !"null".equalsIgnoreCase(attribute)) {
+            return attribute.trim();
+        }
+        return "";
     }
 
     public void fillValueIntoTextField(String textFieldName, String value) throws InterruptedException {
@@ -1531,6 +1553,10 @@ public class AppInstrumentDetailsPage {
 
     // Close confirmation shows Open Price and Current Price. History close fill is compared to Current Price only.
     public void captureCloseConfirmationPrice() {
+        if (isEgm()) {
+            captureEgmCloseConfirmationPrice();
+            return;
+        }
         getPageElement.clearPageSourceCache();
         getPageElement.waitForConfirmationPrice();
         String raw = getPageElement.readLabelValueFast("Current Price");
@@ -1547,6 +1573,166 @@ public class AppInstrumentDetailsPage {
         }
         closeExecutedPrice = normalized;
         getPageElement.logInfo("Captured close confirmation price from [Current Price]: " + closeExecutedPrice);
+    }
+
+    // EGM close confirmation labels the fill Current. Open is the original fill and is not stored.
+    private static final List<String> EGM_CLOSE_CONFIRMATION_PRICE_LABELS = List.of(
+            "Current",
+            "Target",
+            "Price",
+            "Current Price",
+            "Order Price",
+            "Execution Price"
+    );
+
+    private void captureEgmCloseConfirmationPrice() {
+        RuntimeException lastDumpError = null;
+        boolean sawOverlay = false;
+        for (int attempt = 1; attempt <= 8; attempt++) {
+            String source;
+            try {
+                getPageElement.clearPageSourceCache();
+                getPageElement.waitForConfirmationPrice();
+                source = getPageElement.cachedPageSource();
+                if (source == null || source.isBlank()) {
+                    source = driver.getPageSource();
+                }
+            } catch (RuntimeException e) {
+                lastDumpError = e;
+                getPageElement.logInfo("EGM close confirmation snapshot failed, attempt " + attempt);
+                pauseAfterStaleHierarchy();
+                continue;
+            }
+            // One snapshot. Quote ticks stale live nodes before getText finishes.
+            List<String> texts = overlayTextsFromSnapshot(source);
+            if (texts.isEmpty()) {
+                getPageElement.logInfo("EGM close confirmation overlay was not ready, attempt " + attempt);
+                pauseAfterStaleHierarchy();
+                continue;
+            }
+            sawOverlay = true;
+            if (storeEgmCloseConfirmationPrice(texts)) {
+                return;
+            }
+            getPageElement.logInfo("EGM close confirmation has no fill price row, attempt " + attempt);
+            pauseAfterStaleHierarchy();
+        }
+        if (!sawOverlay && lastDumpError != null) {
+            throw new NoSuchElementException("EGM close confirmation snapshot was not available", lastDumpError);
+        }
+        if (sawOverlay) {
+            throw new NoSuchElementException("Could not find value in hierarchy for label: Current");
+        }
+        throw new NoSuchElementException("EGM close confirmation overlay was not ready");
+    }
+
+    private List<String> overlayTextsFromSnapshot(String source) {
+        if (source == null || source.isBlank()) {
+            return List.of();
+        }
+        int marker = source.indexOf("resource-id=\"RNE__Overlay\"");
+        if (marker < 0) {
+            return List.of();
+        }
+        int tagStart = source.lastIndexOf('<', marker);
+        if (tagStart < 0) {
+            return List.of();
+        }
+        return snapshotAttributeTexts(elementFragment(source, tagStart));
+    }
+
+    private String elementFragment(String source, int tagStart) {
+        int index = tagStart;
+        int depth = 0;
+        while (index < source.length()) {
+            int next = source.indexOf('<', index);
+            if (next < 0) {
+                break;
+            }
+            if (source.startsWith("</", next)) {
+                depth--;
+                int end = source.indexOf('>', next);
+                if (depth == 0 && end > next) {
+                    return source.substring(tagStart, end + 1);
+                }
+                index = end < 0 ? source.length() : end + 1;
+                continue;
+            }
+            if (source.startsWith("<?", next) || source.startsWith("<!", next)) {
+                int end = source.indexOf('>', next);
+                index = end < 0 ? source.length() : end + 1;
+                continue;
+            }
+            int end = source.indexOf('>', next);
+            if (end < 0) {
+                break;
+            }
+            boolean selfClosing = source.charAt(end - 1) == '/';
+            if (!selfClosing) {
+                depth++;
+            } else if (depth == 0) {
+                return source.substring(tagStart, end + 1);
+            }
+            index = end + 1;
+        }
+        return source.substring(tagStart);
+    }
+
+    private List<String> snapshotAttributeTexts(String fragment) {
+        List<String> texts = new ArrayList<>();
+        Matcher tags = Pattern.compile("<[^>]+>").matcher(fragment);
+        while (tags.find()) {
+            addSnapshotTagLabels(texts, tags.group());
+        }
+        return texts;
+    }
+
+    // Match the live reader: content-desc, then text when it differs.
+    private void addSnapshotTagLabels(List<String> texts, String tag) {
+        String desc = snapshotAttribute(tag, "content-desc");
+        if (desc.isBlank()) {
+            desc = snapshotAttribute(tag, "contentDescription");
+        }
+        String text = snapshotAttribute(tag, "text");
+        if (!desc.isBlank()) {
+            texts.add(desc);
+        }
+        if (!text.isBlank() && !text.equals(desc)) {
+            texts.add(text);
+        }
+    }
+
+    private String snapshotAttribute(String tag, String name) {
+        Matcher matcher = Pattern.compile("(?:^|\\s)" + Pattern.quote(name) + "=\"([^\"]*)\"")
+                .matcher(tag);
+        return matcher.find() ? decodeSnapshotText(matcher.group(1)) : "";
+    }
+
+    private String decodeSnapshotText(String value) {
+        return value.replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&#10;", " ")
+                .trim();
+    }
+
+    private boolean storeEgmCloseConfirmationPrice(List<String> texts) {
+        for (String label : EGM_CLOSE_CONFIRMATION_PRICE_LABELS) {
+            String raw = priceFromConfirmationTexts(texts, label);
+            if (isBlank(raw)) {
+                continue;
+            }
+            String normalized = getPageElement.normalizeByLabel(label, raw.trim(), "");
+            if (isBlank(normalized)) {
+                continue;
+            }
+            closeExecutedPrice = normalized;
+            getPageElement.logInfo("Captured EGM close confirmation price from [" + label + "]: " + closeExecutedPrice);
+            return true;
+        }
+        return false;
     }
 
     private String readConfirmationExecutedPrice() {
@@ -1583,6 +1769,170 @@ public class AppInstrumentDetailsPage {
             throw new NoSuchElementException("Could not find value in hierarchy for label: Price");
         }
         return getPageElement.normalizeByLabel("Price", sequential.trim(), "");
+    }
+
+    // One overlay read covers every candidate label. Edit confirmation often has none of them.
+    private static final List<String> EGM_EDIT_CONFIRMATION_PRICE_LABELS = List.of(
+            "Target",
+            "Price",
+            "Open Price",
+            "Current Price",
+            "Order Price",
+            "Execution Price"
+    );
+
+    private static final By EGM_EDIT_CONFIRMATION_TEXTS = By.xpath(
+            "//android.view.ViewGroup[@resource-id='RNE__Overlay']//*[@text or @content-desc]"
+    );
+
+    // Edit confirmation may omit the market-order Target row. Keep the earlier fill when no price is shown.
+    public void captureEgmEditConfirmationPrice() {
+        StaleElementReferenceException lastStale = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                List<String> texts = overlayConfirmationTexts();
+                if (texts.isEmpty()) {
+                    getPageElement.logInfo("EGM edit confirmation overlay was not ready, attempt " + attempt);
+                    pauseAfterStaleHierarchy();
+                    continue;
+                }
+                if (storeEgmEditConfirmationPrice(texts)) {
+                    return;
+                }
+                getPageElement.logInfo(
+                        "EGM edit confirmation has no fill price row; keeping the previously captured price");
+                return;
+            } catch (StaleElementReferenceException e) {
+                lastStale = e;
+                getPageElement.logInfo("EGM edit confirmation hierarchy was stale, attempt " + attempt);
+                pauseAfterStaleHierarchy();
+            }
+        }
+        String reason = lastStale == null ? "overlay was not ready" : lastStale.getMessage();
+        getPageElement.logInfo(
+                "EGM edit confirmation price was not read; keeping the previously captured price: " + reason);
+    }
+
+    private List<String> overlayConfirmationTexts() {
+        List<String> texts = new ArrayList<>();
+        for (WebElement node : driver.findElements(EGM_EDIT_CONFIRMATION_TEXTS)) {
+            appendConfirmationText(texts, node);
+        }
+        return texts;
+    }
+
+    private void appendConfirmationText(List<String> texts, WebElement element) {
+        String text = element.getText();
+        String desc = element.getAttribute("content-desc");
+        if (desc != null && !desc.isBlank() && !"null".equalsIgnoreCase(desc)) {
+            texts.add(desc.trim());
+        }
+        if (text != null && !text.isBlank() && (desc == null || !text.trim().equals(desc.trim()))) {
+            texts.add(text.trim());
+        }
+    }
+
+    private boolean storeEgmEditConfirmationPrice(List<String> texts) {
+        for (String label : EGM_EDIT_CONFIRMATION_PRICE_LABELS) {
+            String raw = priceFromConfirmationTexts(texts, label);
+            if (isBlank(raw)) {
+                continue;
+            }
+            String normalized = getPageElement.normalizeByLabel(label, raw.trim(), "");
+            if (isBlank(normalized)) {
+                continue;
+            }
+            executedPrice = normalized;
+            getPageElement.logInfo("Captured EGM edit confirmation price from [" + label + "]: " + executedPrice);
+            return true;
+        }
+        return false;
+    }
+
+    private String priceFromConfirmationTexts(List<String> texts, String label) {
+        for (int i = 0; i < texts.size(); i++) {
+            String current = texts.get(i);
+            if (isLongerConfirmationLabel(current, label)) {
+                continue;
+            }
+            String combined = priceAfterLabel(current, label);
+            if (combined != null) {
+                return combined;
+            }
+            if (!current.equals(label)) {
+                continue;
+            }
+            for (int j = i + 1; j < texts.size(); j++) {
+                String next = texts.get(j);
+                if (isConfirmationFieldLabel(next) && !next.equals(label)) {
+                    break;
+                }
+                if (next.equals(label)) {
+                    continue;
+                }
+                String price = confirmationPriceToken(next);
+                if (price != null) {
+                    return price;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void pauseAfterStaleHierarchy() {
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private String priceAfterLabel(String text, String label) {
+        if (isBlank(text) || text.trim().equals(label) || !text.trim().startsWith(label)) {
+            return null;
+        }
+        String rest = text.trim().substring(label.length()).trim();
+        if (rest.startsWith(":") || rest.startsWith(",") || rest.startsWith("，")) {
+            rest = rest.substring(1).trim();
+        }
+        return confirmationPriceToken(rest);
+    }
+
+    private String confirmationPriceToken(String text) {
+        if (isBlank(text) || isConfirmationFieldLabel(text) || isTpslConfirmationText(text)) {
+            return null;
+        }
+        Matcher matcher = Pattern.compile("\\d[\\d,]*(?:\\.\\d+)?").matcher(text.trim());
+        if (!matcher.find() || matcher.start() != 0) {
+            return null;
+        }
+        String token = matcher.group();
+        return matcher.end() == text.trim().length() ? token : null;
+    }
+
+    private boolean isTpslConfirmationText(String text) {
+        return text.contains("≥")
+                || text.contains("≤")
+                || text.contains("Take Profit")
+                || text.contains("Stop Loss");
+    }
+
+    private boolean isLongerConfirmationLabel(String text, String label) {
+        if (isBlank(text) || text.trim().equals(label)) {
+            return false;
+        }
+        String trimmed = text.trim();
+        return trimmed.startsWith(label) && isConfirmationFieldLabel(trimmed);
+    }
+
+    private boolean isConfirmationFieldLabel(String text) {
+        return switch (text.trim()) {
+            case "Target", "Target Price", "Price", "Open", "Open Price", "Current", "Current Price",
+                    "Order Price", "Execution Price", "Stop Loss Price", "Take Profit Price", "Direction",
+                    "Volume", "Product", "Product Code", "Estimated Margin", "Est. Margin", "Floating P/L",
+                    "Edit Position" -> true;
+            default -> false;
+        };
     }
 
     // EGM market confirmation uses Target for the executed price and has no Price row to fall back to.
@@ -1669,6 +2019,11 @@ public class AppInstrumentDetailsPage {
         if (!(driver instanceof AndroidDriver)) {
             return;
         }
+        // EGM enters a pending order by selecting Limit / Stop Order. It has no Pending Order switch.
+        if (isEgm()) {
+            enableEgmPendingOrder();
+            return;
+        }
         WebElement toggle = new WebDriverWait(driver, Duration.ofSeconds(10))
                 .ignoring(StaleElementReferenceException.class)
                 .until(ExpectedConditions.visibilityOfElementLocated(PENDING_ORDER_SWITCH));
@@ -1680,6 +2035,130 @@ public class AppInstrumentDetailsPage {
         new WebDriverWait(driver, Duration.ofSeconds(8))
                 .ignoring(StaleElementReferenceException.class)
                 .until(d -> isSwitchChecked(d.findElement(PENDING_ORDER_SWITCH)));
+    }
+
+    // EGM keeps the order type on text or content-desc. A selected pending ticket shows Limit / Stop Order
+    // and no longer shows the Market Order label. An open menu can show both.
+    private static final By EGM_LIMIT_STOP_ORDER = By.xpath(
+            "//*[@text='Limit / Stop Order' or @content-desc='Limit / Stop Order'"
+                    + " or contains(@text,'Limit / Stop Order') or contains(@content-desc,'Limit / Stop Order')]"
+    );
+    private static final By EGM_MARKET_ORDER = By.xpath(
+            "//*[@text='Market Order' or @content-desc='Market Order']"
+    );
+
+    private void enableEgmPendingOrder() {
+        waitForOrderTicket();
+        try {
+            if (isEgmPendingOrderSelected()) {
+                getPageElement.logInfo("EGM pending order type is already selected");
+                return;
+            }
+        } catch (StaleElementReferenceException e) {
+            getPageElement.logInfo("EGM order type read was stale; selection was not confirmed");
+        }
+        if (!isEgmLimitStopOptionShown()) {
+            openEgmMarketOrderPicker();
+        }
+        if (!tapSmallestShown(EGM_LIMIT_STOP_ORDER, 8)) {
+            throw new TimeoutException("EGM Limit / Stop Order was not visible");
+        }
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(8))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isEgmPendingOrderSelected());
+        } catch (TimeoutException e) {
+            throw new TimeoutException("EGM pending order type was not selected", e);
+        }
+        getPageElement.logInfo("Selected EGM pending order type Limit / Stop Order");
+    }
+
+    // A stale bounds read must propagate. Treating it as absent would record Market Order as gone.
+    private boolean isEgmPendingOrderSelected() {
+        return isOrderTypeShown(EGM_LIMIT_STOP_ORDER) && !isOrderTypeShown(EGM_MARKET_ORDER);
+    }
+
+    private boolean isEgmLimitStopOptionShown() {
+        try {
+            return isOrderTypeShown(EGM_LIMIT_STOP_ORDER);
+        } catch (StaleElementReferenceException e) {
+            return false;
+        }
+    }
+
+    private boolean isOrderTypeShown(By locator) {
+        Dimension window = driver.manage().window().getSize();
+        int top = (int) (window.getHeight() * 0.08);
+        int bottom = (int) (window.getHeight() * 0.92);
+        for (WebElement element : driver.findElements(locator)) {
+            int[] box = parseBounds(orderTypeBounds(element));
+            if (box == null) {
+                continue;
+            }
+            int centerX = (box[0] + box[2]) / 2;
+            int centerY = (box[1] + box[3]) / 2;
+            if (centerX > 0 && centerX < window.getWidth() && centerY > top && centerY < bottom) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String orderTypeBounds(WebElement element) {
+        String value = element.getAttribute("bounds");
+        if (value == null || value.isBlank() || "null".equalsIgnoreCase(value)) {
+            return null;
+        }
+        return value;
+    }
+
+    private boolean tapSmallestShown(By locator, int seconds) {
+        try {
+            WebElement target = new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> smallestVisibleChip(List.of(locator)));
+            tapChipCenter(target);
+            return true;
+        } catch (TimeoutException | StaleElementReferenceException e) {
+            return false;
+        }
+    }
+
+    private void openEgmMarketOrderPicker() {
+        List<By> triggers = List.of(
+                EGM_MARKET_ORDER,
+                By.xpath("//*[@text='Market Order' or @content-desc='Market Order']/parent::android.view.ViewGroup")
+        );
+        TimeoutException lastError = null;
+        for (By locator : triggers) {
+            if (!tapSmallestShown(locator, 4)) {
+                continue;
+            }
+            if (isShownWithin(EGM_LIMIT_STOP_ORDER, 4)) {
+                return;
+            }
+        }
+        try {
+            // The dropdown chevron sits to the right of a short Market Order label.
+            abs.tapVisibleRight(EGM_MARKET_ORDER, 4);
+            if (isShownWithin(EGM_LIMIT_STOP_ORDER, 4)) {
+                return;
+            }
+        } catch (TimeoutException e) {
+            lastError = e;
+        }
+        throw new TimeoutException("Failed to open EGM order type dropdown", lastError);
+    }
+
+    private boolean isShownWithin(By locator, int seconds) {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isLocatorShown(locator));
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        }
     }
 
     private boolean isSwitchChecked(WebElement toggle) {
@@ -1694,8 +2173,9 @@ public class AppInstrumentDetailsPage {
 
         String text = orderType.trim();
         waitForOrderTicket();
-        // EIEHK exposes Limit / Stop Order as the Pending Order switch, not a Market Order dropdown.
-        if (isEiehk() && isLimitStopOrderType(text)) {
+        // EIEHK exposes Limit / Stop Order as the Pending Order switch.
+        // EGM selects it from the order-type menu and has no Pending Order switch.
+        if (isLimitStopOrderType(text) && (isEiehk() || isEgm())) {
             toggleOnPendingOrder();
             return;
         }
@@ -1841,11 +2321,144 @@ public class AppInstrumentDetailsPage {
             validity = option;
             return;
         }
-        tapValidityChip(option);
-        if (isEiehk()) {
-            confirmEiehkValidity(option);
+        if (isEgm()) {
+            // EGM shows the current expiration on one control. GTC is inside that menu.
+            selectEgmValidity(option);
+        } else {
+            tapValidityChip(option);
+            if (isEiehk()) {
+                confirmEiehkValidity(option);
+            }
         }
         validity = option;
+    }
+
+    private void selectEgmValidity(String option) {
+        abs.dismissAndroidKeyboardSafely();
+        if (egmExpirationShows(option)) {
+            getPageElement.logInfo("EGM expiration already shows " + option);
+            return;
+        }
+        tapResolved(d -> egmExpirationControl(), 8, option);
+        tapResolved(d -> smallestVisibleChip(validityChipLocators(option)), 8, option);
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(8))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> egmExpirationShows(option));
+        } catch (TimeoutException e) {
+            String visible = validityTagSnippet();
+            getPageElement.logInfo(
+                    "EGM expiration did not show " + option + " after the menu tap. Nodes: " + visible);
+            throw new TimeoutException("Validity was not visible: " + option + ". Nodes: " + visible, e);
+        }
+        getPageElement.logInfo("Selected EGM expiration " + option);
+    }
+
+    private void tapResolved(Function<WebDriver, WebElement> finder, int seconds, String option) {
+        Exception lastError = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                WebElement target = new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                        .ignoring(StaleElementReferenceException.class)
+                        .until(d -> finder.apply(d));
+                tapChipCenter(target);
+                return;
+            } catch (TimeoutException e) {
+                lastError = e;
+                break;
+            } catch (StaleElementReferenceException e) {
+                lastError = e;
+            }
+        }
+        throw validityNotVisible(option, lastError);
+    }
+
+    private TimeoutException validityNotVisible(String option, Exception cause) {
+        String visible = validityTagSnippet();
+        getPageElement.logInfo("Validity chip " + option + " was not visible. Nodes: " + visible);
+        return new TimeoutException("Validity was not visible: " + option + ". Nodes: " + visible, cause);
+    }
+
+    // The expiration value sits on the Expiration row. An open menu item further down is not this control.
+    private WebElement egmExpirationControl() {
+        WebElement label = visibleLabeledNode("Expiration");
+        int[] labelBounds = label == null ? null : parseBounds(elementAttribute(label, "bounds"));
+        if (labelBounds == null) {
+            return null;
+        }
+        WebElement described = null;
+        long describedArea = Long.MAX_VALUE;
+        WebElement textOnly = null;
+        long textArea = Long.MAX_VALUE;
+        for (WebElement element : driver.findElements(egmExpirationValueLocator())) {
+            int[] box = parseBounds(elementAttribute(element, "bounds"));
+            if (box == null || !boundsCenterInWindow(box) || !sameRow(labelBounds, box)) {
+                continue;
+            }
+            long area = (long) (box[2] - box[0]) * (box[3] - box[1]);
+            if (area <= 0) {
+                continue;
+            }
+            String desc = elementAttribute(element, "content-desc");
+            if ("Today".equals(desc) || "GTC".equals(desc)) {
+                if (area < describedArea) {
+                    described = element;
+                    describedArea = area;
+                }
+            } else if (area < textArea) {
+                textOnly = element;
+                textArea = area;
+            }
+        }
+        return described != null ? described : textOnly;
+    }
+
+    private boolean egmExpirationShows(String option) {
+        WebElement control = egmExpirationControl();
+        if (control == null) {
+            return false;
+        }
+        String desc = elementAttribute(control, "content-desc");
+        if (option.equals(desc)) {
+            return true;
+        }
+        String text = elementAttribute(control, "text");
+        if (text == null) {
+            text = safeLabelText(control);
+        }
+        return option.equals(text);
+    }
+
+    private By egmExpirationValueLocator() {
+        return By.xpath(
+                "//*[@content-desc='Today' or @content-desc='GTC' or @text='Today' or @text='GTC']");
+    }
+
+    private WebElement visibleLabeledNode(String label) {
+        WebElement best = null;
+        long bestArea = Long.MAX_VALUE;
+        String literal = label.replace("\"", "");
+        for (WebElement element : driver.findElements(By.xpath(
+                "//*[@text=\"" + literal + "\" or @content-desc=\"" + literal + "\"]"))) {
+            int[] box = parseBounds(elementAttribute(element, "bounds"));
+            if (box == null || !boundsCenterInWindow(box)) {
+                continue;
+            }
+            long area = (long) (box[2] - box[0]) * (box[3] - box[1]);
+            if (area <= 0 || area >= bestArea) {
+                continue;
+            }
+            best = element;
+            bestArea = area;
+        }
+        return best;
+    }
+
+    private boolean sameRow(int[] labelBounds, int[] valueBounds) {
+        int labelCenterY = (labelBounds[1] + labelBounds[3]) / 2;
+        int valueCenterY = (valueBounds[1] + valueBounds[3]) / 2;
+        int rowHalf = Math.max(48, (labelBounds[3] - labelBounds[1]) / 2 + 24);
+        return Math.abs(valueCenterY - labelCenterY) <= rowHalf;
     }
 
     private void tapValidityChip(String option) {
@@ -1866,26 +2479,34 @@ public class AppInstrumentDetailsPage {
             }
             abs.swipeUp(driver);
         }
-        throw lastError != null
-                ? lastError
-                : new TimeoutException("Validity was not visible: " + option);
+        String visible = validityTagSnippet();
+        getPageElement.logInfo("Validity chip " + option + " was not visible. Nodes: " + visible);
+        throw new TimeoutException("Validity was not visible: " + option + ". Nodes: " + visible, lastError);
     }
 
     private List<By> validityChipLocators(String option) {
         String literal = option.replace("\"", "");
-        List<By> contentDesc = List.of(
+        List<By> clickableContentDesc = List.of(
                 By.xpath("//android.view.ViewGroup[@clickable='true' and @content-desc=\"" + literal + "\"]"),
                 By.xpath("//*[@clickable='true' and @content-desc=\"" + literal + "\"]")
         );
         if (isEiehk()) {
             // EIEHK puts Today / GTC on the clickable ViewGroup content-desc.
             // The label's parent row is wide enough that its center lands on the default Today chip.
-            return contentDesc;
+            return clickableContentDesc;
         }
         List<By> locators = new ArrayList<>();
+        if (isEgm()) {
+            // EGM keeps Today / GTC on content-desc. The labeled node itself may not be clickable.
+            locators.addAll(clickableContentDesc);
+            locators.add(By.xpath("//*[@content-desc=\"" + literal + "\"]"));
+            locators.add(By.xpath("//android.widget.TextView[@text=\"" + literal + "\"]"));
+            locators.add(By.xpath("//*[@text=\"" + literal + "\"]"));
+            return locators;
+        }
         locators.add(By.xpath("//android.widget.TextView[@text=\"" + literal + "\"]"));
         locators.add(By.xpath("//*[@text=\"" + literal + "\"]"));
-        locators.addAll(contentDesc);
+        locators.addAll(clickableContentDesc);
         return locators;
     }
 
@@ -2010,7 +2631,7 @@ public class AppInstrumentDetailsPage {
         }
         StringBuilder out = new StringBuilder();
         for (String tag : xml.split("<")) {
-            if (!tag.contains("Today") && !tag.contains("GTC")) {
+            if (!tag.contains("Today") && !tag.contains("GTC") && !tag.contains("Expiration")) {
                 continue;
             }
             if (!out.isEmpty()) {
@@ -2322,6 +2943,10 @@ public class AppInstrumentDetailsPage {
     }
 
     public boolean getToggleStatus() {
+        // EGM keeps the combined toggle on content-desc. Switch checked stays false while the row is expanded.
+        if (isEgm()) {
+            return !tpslFieldLabels("Stop Loss").isEmpty();
+        }
         // EIEHK keeps a Pending Order switch above Set Target Profit. A bare Switch reads that closed switch.
         By locator = driver.findElements(PENDING_ORDER_SWITCH).isEmpty()
                 ? By.xpath("//android.widget.Switch")
@@ -2447,17 +3072,21 @@ public class AppInstrumentDetailsPage {
         if (isLotSizeField(fieldName) && ("minus".equals(action) || "plus".equals(action))) {
             return lotsStepperPoint(fieldBounds, fieldCenterY, action);
         }
-        // EIEHK is [minus] [field] [plus] [clear]. EBL_MT5 is [minus] [field] [clear] [plus].
+        // EIEHK and EGM are [minus] [field] [plus] [clear]. EBL_MT5 is [minus] [field] [clear] [plus].
+        // The EGM clear control is the outer one, so the rightmost tap clears the price.
         List<TpslStepperIcon> icons = tpslStepperIcons(fieldCenterY);
         TpslStepperIcon minus = tpslMinusIcon(icons, fieldLeft);
-        TpslStepperIcon plus = tpslPlusIcon(icons, fieldRight);
-        TpslStepperIcon clear = tpslClearIcon(icons, fieldRight, plus);
+        TpslStepperIcon plus = tpslPlusIcon(icons, fieldLeft, fieldRight);
+        TpslStepperIcon clear = tpslClearIcon(icons, fieldLeft, fieldRight, plus);
         if ("plus".equals(action)) {
             if (plus != null) {
                 return controlCenter(plus.bounds);
             }
             Dimension window = driver.manage().window().getSize();
-            return new Point(Math.min(window.getWidth() - 24, fieldRight + 98), fieldCenterY);
+            int plusX = isEgm()
+                    ? egmPlusFallbackX(fieldLeft, fieldRight, window.getWidth())
+                    : Math.min(window.getWidth() - 24, fieldRight + 98);
+            return new Point(plusX, fieldCenterY);
         }
         if ("minus".equals(action)) {
             if (minus != null) {
@@ -2537,25 +3166,95 @@ public class AppInstrumentDetailsPage {
         return glyph != null ? glyph : closest;
     }
 
-    private TpslStepperIcon tpslPlusIcon(List<TpslStepperIcon> icons, int fieldRight) {
-        List<TpslStepperIcon> right = tpslIconsRightOf(icons, fieldRight);
-        for (TpslStepperIcon icon : right) {
+    private TpslStepperIcon tpslPlusIcon(List<TpslStepperIcon> icons, int fieldLeft, int fieldRight) {
+        List<TpslStepperIcon> candidates = tpslActionCandidates(icons, fieldLeft, fieldRight);
+        if (isEgm() && !candidates.isEmpty()) {
+            if (candidates.size() == 1 && !"plus".equals(candidates.getFirst().glyphKind())) {
+                getPageElement.logInfo("EGM left the unlabeled single stepper to the field-side fallback at "
+                        + candidates.getFirst().centerX() + "," + candidates.getFirst().centerY());
+                return null;
+            }
+            // Plus sits beside the value. A wide parent can start further left and still center on clear.
+            TpslStepperIcon plus = candidates.getFirst();
+            for (TpslStepperIcon icon : candidates) {
+                if (icon.centerX() < plus.centerX()) {
+                    plus = icon;
+                }
+            }
+            getPageElement.logInfo("EGM plus uses the stepper nearest the field at "
+                    + plus.centerX() + "," + plus.centerY()
+                    + " among " + candidates.size());
+            return plus;
+        }
+        for (TpslStepperIcon icon : candidates) {
             if ("plus".equals(icon.glyphKind())) {
                 return icon;
             }
         }
-        if (right.size() >= 2) {
-            TpslStepperIcon larger = tpslLargerIcon(right);
-            TpslStepperIcon smaller = tpslSmallerIcon(right);
+        if (candidates.size() >= 2) {
+            if (isEiehk()) {
+                TpslStepperIcon plus = candidates.getFirst();
+                for (TpslStepperIcon icon : candidates) {
+                    if (icon.centerX() < plus.centerX()) {
+                        plus = icon;
+                    }
+                }
+                return plus;
+            }
+            TpslStepperIcon larger = tpslLargerIcon(candidates);
+            TpslStepperIcon smaller = tpslSmallerIcon(candidates);
             if (larger.area() > smaller.area()) {
                 return larger;
             }
-            return right.getLast();
+            return candidates.getLast();
         }
-        return right.isEmpty() ? null : right.getFirst();
+        return candidates.isEmpty() ? null : candidates.getFirst();
     }
 
-    private TpslStepperIcon tpslClearIcon(List<TpslStepperIcon> icons, int fieldRight, TpslStepperIcon plus) {
+    private int egmPlusFallbackX(int fieldLeft, int fieldRight, int windowWidth) {
+        if (fieldRight >= windowWidth - 48) {
+            return Math.max(fieldLeft + 24, fieldRight - 88);
+        }
+        return Math.min(windowWidth - 24, fieldRight + 36);
+    }
+
+    private List<TpslStepperIcon> tpslActionCandidates(List<TpslStepperIcon> icons, int fieldLeft, int fieldRight) {
+        // EGM draws the buttons over the field's right edge, so a strict "right of field" check misses plus.
+        // 120px maximum control width plus one 48px plus button.
+        int minCenterX = isEgm() ? fieldRight - 168 : fieldRight;
+        List<TpslStepperIcon> candidates = new ArrayList<>();
+        for (TpslStepperIcon icon : icons) {
+            if (icon.centerX() <= fieldLeft || icon.centerX() <= minCenterX) {
+                continue;
+            }
+            if ("clear".equals(icon.glyphKind())) {
+                continue;
+            }
+            candidates.add(icon);
+        }
+        return candidates;
+    }
+
+    private TpslStepperIcon tpslClearIcon(List<TpslStepperIcon> icons, int fieldLeft, int fieldRight, TpslStepperIcon plus) {
+        if (isEgm()) {
+            TpslStepperIcon clear = null;
+            int minCenterX = fieldRight - 168;
+            for (TpslStepperIcon icon : icons) {
+                if (icon.centerX() <= fieldLeft || icon.centerX() <= minCenterX) {
+                    continue;
+                }
+                if (plus != null && icon.centerX() == plus.centerX()) {
+                    continue;
+                }
+                if ("plus".equals(icon.glyphKind())) {
+                    continue;
+                }
+                if (clear == null || icon.centerX() > clear.centerX()) {
+                    clear = icon;
+                }
+            }
+            return clear;
+        }
         List<TpslStepperIcon> right = tpslIconsRightOf(icons, fieldRight);
         for (TpslStepperIcon icon : right) {
             if ("clear".equals(icon.glyphKind())) {
@@ -2717,11 +3416,32 @@ public class AppInstrumentDetailsPage {
     public boolean getCheckboxStatus(String checkboxLabel) {
         if (driver instanceof AndroidDriver) {
             return switch (checkboxLabel) {
-                case "Don't Show Again" -> checkboxAos.isSelected();
+                case "Don't Show Again" -> isDontShowAgainChecked();
                 default -> throw new IllegalStateException("Unexpected value: " + checkboxLabel);
             };
         }
         return false;
+    }
+
+    private void tapDontShowAgainCheckbox() {
+        if (isEgm()) {
+            abs.tapVisible(EGM_DONT_SHOW_AGAIN_CHECKBOX, 15);
+            return;
+        }
+        checkboxAos.click();
+    }
+
+    private boolean isDontShowAgainChecked() {
+        if (!isEgm()) {
+            return checkboxAos.isSelected();
+        }
+        WebElement checkbox = abs.waitUntilElementVisible(EGM_DONT_SHOW_AGAIN_CHECKBOX);
+        String checked = elementAttribute(checkbox, "checked");
+        String selected = elementAttribute(checkbox, "selected");
+        if (checked == null && selected == null) {
+            throw new IllegalStateException("EGM Don't show again checkbox state was not readable");
+        }
+        return "true".equalsIgnoreCase(checked) || "true".equalsIgnoreCase(selected);
     }
 
     public void tapCross() {
@@ -2974,27 +3694,77 @@ public class AppInstrumentDetailsPage {
         }
 
         private String glyphKind() {
-            int[] inner = smallestInnerPath(element, bounds);
-            if (inner == null) {
+            String labeled = labeledGlyph();
+            if (labeled != null) {
+                return labeled;
+            }
+            List<int[]> paths = innerPaths(element, bounds);
+            if (paths.isEmpty()) {
                 return null;
             }
-            int width = inner[2] - inner[0];
-            int height = inner[3] - inner[1];
-            if (height <= 12 && width >= 20) {
+            boolean horizontalBar = false;
+            boolean verticalBar = false;
+            for (int[] box : paths) {
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                if (height <= 12 && width >= 20) {
+                    horizontalBar = true;
+                }
+                if (width <= 12 && height >= 20) {
+                    verticalBar = true;
+                }
+            }
+            // A plus cross has both bars. A near-square path at least 30px wide is also plus.
+            // A lone vertical stroke is not plus: on EBL_MT5 that stroke belongs to the clear icon.
+            if (horizontalBar && verticalBar) {
+                return "plus";
+            }
+            if (horizontalBar) {
                 return "minus";
             }
-            if (width <= 28 && height <= 28) {
-                return "clear";
-            }
-            if (Math.abs(width - height) <= 12 && width >= 30) {
-                return "plus";
+            for (int[] box : paths) {
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                if (width >= 30 && Math.abs(width - height) <= 12) {
+                    return "plus";
+                }
             }
             return null;
         }
 
-        private static int[] smallestInnerPath(WebElement icon, int[] iconBounds) {
-            int[] best = null;
-            int bestArea = Integer.MAX_VALUE;
+        private String labeledGlyph() {
+            String value = firstLabel(element);
+            if (value == null) {
+                return null;
+            }
+            String text = value.trim();
+            if (text.equals("+")) {
+                return "plus";
+            }
+            if (text.equals("-") || text.equals("\u2212")) {
+                return "minus";
+            }
+            if (text.equals("\u2715") || text.equals("\u00d7") || text.equalsIgnoreCase("x")) {
+                return "clear";
+            }
+            return null;
+        }
+
+        private static String firstLabel(WebElement element) {
+            for (String name : List.of("text", "content-desc")) {
+                try {
+                    String value = element.getAttribute(name);
+                    if (value != null && !value.isBlank() && !"null".equalsIgnoreCase(value)) {
+                        return value;
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return null;
+        }
+
+        private static List<int[]> innerPaths(WebElement icon, int[] iconBounds) {
+            List<int[]> paths = new ArrayList<>();
             int iconArea = Math.max(1, (iconBounds[2] - iconBounds[0]) * (iconBounds[3] - iconBounds[1]));
             try {
                 for (WebElement path : icon.findElements(By.className("com.horcrux.svg.PathView"))) {
@@ -3006,14 +3776,11 @@ public class AppInstrumentDetailsPage {
                     if (area < 16 || area >= iconArea * 0.92) {
                         continue;
                     }
-                    if (area < bestArea) {
-                        bestArea = area;
-                        best = box;
-                    }
+                    paths.add(box);
                 }
             } catch (StaleElementReferenceException ignored) {
             }
-            return best;
+            return paths;
         }
 
         private static String elementBounds(WebElement element) {

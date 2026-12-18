@@ -1,6 +1,6 @@
 Feature: App Trade
 
-  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest
+  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest @EGM
   Scenario: Populate full volume upon All button is tapped on Close Position page
     Given the user launch the app
     And the user logs in on the App login page

@@ -104,6 +104,10 @@ public class tradeSteps extends BaseTest {
         Thread.sleep(500);
         if (buttonName != null && buttonName.toLowerCase(Locale.ROOT).contains("close position")) {
             appPoManager.getAppInstrumentDetailsPage().captureCloseConfirmationPrice();
+        } else if ("EGM".equalsIgnoreCase(BaseTest.productEntity)
+                && ("Edit Position".equalsIgnoreCase(buttonName)
+                || "Modify Order".equalsIgnoreCase(buttonName))) {
+            appPoManager.getAppInstrumentDetailsPage().captureEgmEditConfirmationPrice();
         } else if (!buttonName.equalsIgnoreCase("Don't Show Again")
                 && !buttonName.equalsIgnoreCase("Cross")
                 && !buttonName.equalsIgnoreCase("x")) {
@@ -239,7 +243,7 @@ public class tradeSteps extends BaseTest {
 
     @Then("the user sees the message {string} is displayed at the dialogue")
     public void the_user_sees_the_message_is_displayed_at_the_dialogue(String dialogueMsg) throws InterruptedException {
-        Assert.assertEquals(appPoManager.getAppTradeView().getDialogueTextAos(), dialogueMsg);
+        Assert.assertEquals(appPoManager.getAppTradeView().getDialogueTextAos(dialogueMsg), dialogueMsg);
     }
 
     @And("the user edit price type {string} of the position on the instrument details page")
@@ -283,6 +287,13 @@ public class tradeSteps extends BaseTest {
 
     @Then("the user sees the pending order is disappeared on the pending order list")
     public void the_user_sees_the_pending_order_is_disappeared_on_the_pending_order_list() throws InterruptedException {
+        if ("EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+            Assert.assertTrue(
+                    appPoManager.getAppTradeView().createdPendingOrderDisappeared(),
+                    "Created pending order was still visible on the pending order list"
+            );
+            return;
+        }
         Assert.assertEquals(appPoManager.getAppTradeView().getNumberOfPendingOrders(),AppTradeView.pendingOrdersCount);
     }
 

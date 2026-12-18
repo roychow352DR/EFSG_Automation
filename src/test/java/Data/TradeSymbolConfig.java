@@ -17,6 +17,7 @@ public class TradeSymbolConfig {
             case "RKGCNH" -> "2";
             case "HKGHKD" -> "0";
             case "GBPUSD" -> "5";
+            case "RKSCNH" -> "4";
             default -> "";
         };
     }
@@ -72,7 +73,7 @@ public class TradeSymbolConfig {
 
     public String getStepSize(String entity) {
         // EIEHK lot stepper moves 0.01. EBL_MT5 moves 0.05.
-        if (entity != null && entity.equalsIgnoreCase("EIEHK")) {
+        if (entity != null && (entity.equalsIgnoreCase("EIEHK") || entity.equalsIgnoreCase("EGM"))) {
             return "0.01";
         }
         return "0.05";

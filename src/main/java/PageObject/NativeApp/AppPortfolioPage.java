@@ -7,6 +7,7 @@ import io.appium.java_client.android.AndroidDriver;
 import io.appium.java_client.pagefactory.AppiumFieldDecorator;
 import org.openqa.selenium.By;
 import org.openqa.selenium.Dimension;
+import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.NoSuchElementException;
 import org.openqa.selenium.Point;
 import org.openqa.selenium.StaleElementReferenceException;
@@ -36,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1273,8 +1275,13 @@ public class AppPortfolioPage {
             return;
         }
         waitForPortfolioPage();
-        if ("arrow".equalsIgnoreCase(buttonName) || "detail".equalsIgnoreCase(buttonName)) {
+        if ("arrow".equalsIgnoreCase(buttonName)
+                || ("detail".equalsIgnoreCase(buttonName) && !isEgmPortfolio())) {
             tapFirstRowDetailsCta(buttonName);
+            return;
+        }
+        if (isEgmPortfolio() && isEgmPortfolioRowAction(buttonName)) {
+            tapEgmPortfolioRowAction(buttonName);
             return;
         }
         Point point;
@@ -1303,6 +1310,326 @@ public class AppPortfolioPage {
         } else if ("edit".equalsIgnoreCase(buttonName) && !editDestinationVisible(5)) {
             Point retry = estimatedCtaPoint("edit");
             abs.tapAt(retry.getX(), retry.getY());
+        }
+    }
+
+    private boolean isEgmPortfolio() {
+        return "EGM".equalsIgnoreCase(BaseTest.productEntity);
+    }
+
+    private boolean isEgmPortfolioRowAction(String buttonName) {
+        return "close".equalsIgnoreCase(buttonName)
+                || "edit".equalsIgnoreCase(buttonName)
+                || "detail".equalsIgnoreCase(buttonName);
+    }
+
+    // EGM cards hide Modify and Close under the footer. Detail is the unlabeled chevron on the card's right.
+    private void tapEgmPortfolioRowAction(String buttonName) {
+        Point point = revealEgmPortfolioAction(buttonName);
+        if (point == null) {
+            throw new TimeoutException(egmMissingActionMessage(buttonName));
+        }
+        System.out.println("Tapping EGM portfolio " + egmActionName(buttonName)
+                + " at " + point.getX() + "," + point.getY());
+        abs.tapAt(point.getX(), point.getY());
+        if (egmPortfolioDestinationOpened(buttonName, 5)) {
+            return;
+        }
+        scrollPortfolioListUp();
+        Point retry = revealEgmPortfolioAction(buttonName);
+        if (retry == null) {
+            throw new TimeoutException(egmDestinationMessage(buttonName));
+        }
+        System.out.println("Retrying EGM portfolio " + egmActionName(buttonName)
+                + " at " + retry.getX() + "," + retry.getY());
+        abs.tapAt(retry.getX(), retry.getY());
+        if (!egmPortfolioDestinationOpened(buttonName, 5)) {
+            throw new TimeoutException(egmDestinationMessage(buttonName));
+        }
+    }
+
+    private Point revealEgmPortfolioAction(String buttonName) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            int[] box = topEgmPortfolioActionBox(buttonName);
+            if (box != null && egmRowActionIsTappable(box)) {
+                return new Point((box[0] + box[2]) / 2, (box[1] + box[3]) / 2);
+            }
+            scrollPortfolioListUp();
+        }
+        int[] box = topEgmPortfolioActionBox(buttonName);
+        if (box == null || !egmRowActionIsTappable(box)) {
+            return null;
+        }
+        return new Point((box[0] + box[2]) / 2, (box[1] + box[3]) / 2);
+    }
+
+    private int[] topEgmPortfolioActionBox(String buttonName) {
+        if ("detail".equalsIgnoreCase(buttonName)) {
+            return topEgmPortfolioDetailBox();
+        }
+        return topEgmPortfolioLabeledBox("edit".equalsIgnoreCase(buttonName) ? "Modify" : "Close");
+    }
+
+    private int[] topEgmPortfolioLabeledBox(String label) {
+        int listTop = listAreaTopY();
+        int[] best = null;
+        int bestTop = Integer.MAX_VALUE;
+        String lower = label.toLowerCase(Locale.ROOT);
+        for (WebElement button : driver.findElements(By.xpath(
+                "//*[@content-desc='" + label + "' or @content-desc='" + lower + "' or @text='" + label + "']"))) {
+            try {
+                int[] box = visibleBox(button);
+                if (box == null || box[3] < listTop) {
+                    continue;
+                }
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                if (width < px(64) || height < px(28) || height > px(88)) {
+                    continue;
+                }
+                if (box[1] < bestTop) {
+                    bestTop = box[1];
+                    best = box;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
+    }
+
+    // Portfolio detail is a small unlabeled chevron on the right of the first card, not the center action button.
+    private int[] topEgmPortfolioDetailBox() {
+        int listTop = listAreaTopY();
+        int minX = (int) (driver.manage().window().getSize().getWidth() * 0.75);
+        int[] best = null;
+        int bestTop = Integer.MAX_VALUE;
+        for (WebElement chevron : driver.findElements(By.xpath(
+                "//android.view.ViewGroup[@clickable='true'][.//com.horcrux.svg.SvgView]"))) {
+            try {
+                if (elementAttribute(chevron, "content-desc") != null || elementAttribute(chevron, "text") != null) {
+                    continue;
+                }
+                int[] box = visibleBox(chevron);
+                if (box == null || box[3] < listTop || box[0] < minX) {
+                    continue;
+                }
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                if (width < 8 || width > 96 || height < 8 || height > 96) {
+                    continue;
+                }
+                if (insideEgmPortfolioLabeledButton(box) || insideCenterActionButton(box)) {
+                    continue;
+                }
+                if (box[1] < bestTop) {
+                    bestTop = box[1];
+                    best = box;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
+    }
+
+    private boolean insideEgmPortfolioLabeledButton(int[] box) {
+        for (WebElement button : driver.findElements(By.xpath(
+                "//*[@content-desc='Modify' or @content-desc='modify' or @text='Modify'"
+                        + " or @content-desc='Close' or @content-desc='close' or @text='Close']"))) {
+            try {
+                int[] action = visibleBox(button);
+                if (action != null
+                        && box[0] >= action[0] && box[2] <= action[2]
+                        && box[1] >= action[1] && box[3] <= action[3]) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return false;
+    }
+
+    private boolean insideCenterActionButton(int[] box) {
+        int[] action = centerActionButtonBox(driver.manage().window().getSize().getHeight());
+        if (action == null) {
+            return false;
+        }
+        int centerX = (box[0] + box[2]) / 2;
+        int centerY = (box[1] + box[3]) / 2;
+        return centerX >= action[0] && centerX <= action[2]
+                && centerY >= action[1] && centerY <= action[3];
+    }
+
+    private boolean egmPortfolioDestinationOpened(String buttonName, int seconds) {
+        if ("edit".equalsIgnoreCase(buttonName)) {
+            return editDestinationVisible(seconds);
+        }
+        if ("detail".equalsIgnoreCase(buttonName)) {
+            return detailsPageVisible(seconds);
+        }
+        return closePositionPageOpened(seconds);
+    }
+
+    private String egmActionName(String buttonName) {
+        if ("edit".equalsIgnoreCase(buttonName)) {
+            return "Modify";
+        }
+        if ("detail".equalsIgnoreCase(buttonName)) {
+            return "detail chevron";
+        }
+        return "Close";
+    }
+
+    private String egmMissingActionMessage(String buttonName) {
+        if ("edit".equalsIgnoreCase(buttonName)) {
+            return "EGM portfolio Modify button was not visible";
+        }
+        if ("detail".equalsIgnoreCase(buttonName)) {
+            return "EGM portfolio detail chevron was not visible";
+        }
+        return "EGM portfolio Close button was not visible";
+    }
+
+    private String egmDestinationMessage(String buttonName) {
+        if ("edit".equalsIgnoreCase(buttonName)) {
+            return "Edit Position or Modify Order page did not open after tapping the EGM portfolio Modify button";
+        }
+        if ("detail".equalsIgnoreCase(buttonName)) {
+            return "Position Details page did not open after tapping the EGM portfolio detail chevron";
+        }
+        return "Close Position page did not open after tapping the EGM portfolio Close button";
+    }
+
+    private boolean egmRowActionIsTappable(int[] box) {
+        int centerY = (box[1] + box[3]) / 2;
+        int limit = egmPortfolioTapLimitY();
+        return centerY >= listAreaTopY() && box[3] <= limit;
+    }
+
+    // Footer labels sit in the bottom band. The center action button rises above them and covers the card.
+    private int egmPortfolioTapLimitY() {
+        Dimension window = driver.manage().window().getSize();
+        int minFooterY = (int) (window.getHeight() * 0.72);
+        int limit = window.getHeight() - px(72);
+        for (String label : List.of("Home", "Markets", "Portfolio", "Discover", "Me")) {
+            for (WebElement labelElement : driver.findElements(By.xpath(
+                    "//*[@text='" + label + "' or @content-desc='" + label + "']"))) {
+                try {
+                    int[] box = visibleBox(labelElement);
+                    if (box != null && box[1] >= minFooterY && box[1] < limit) {
+                        limit = box[1];
+                    }
+                } catch (StaleElementReferenceException ignored) {
+                }
+            }
+        }
+        int[] actionButton = centerActionButtonBox(limit);
+        if (actionButton != null && actionButton[1] < limit) {
+            limit = actionButton[1];
+        }
+        return limit - px(8);
+    }
+
+    private int[] centerActionButtonBox(int footerTop) {
+        Dimension window = driver.manage().window().getSize();
+        int midX = window.getWidth() / 2;
+        int[] best = null;
+        int bestArea = 0;
+        for (WebElement element : driver.findElements(By.xpath("//*[@clickable='true']"))) {
+            try {
+                int[] box = visibleBox(element);
+                if (box == null) {
+                    continue;
+                }
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                int centerX = (box[0] + box[2]) / 2;
+                int centerY = (box[1] + box[3]) / 2;
+                if (Math.abs(centerX - midX) > px(48)) {
+                    continue;
+                }
+                if (width < px(48) || width > px(120) || height < px(48) || height > px(120)) {
+                    continue;
+                }
+                if (Math.abs(width - height) > px(16)) {
+                    continue;
+                }
+                if (centerY < footerTop - px(96) || box[1] > window.getHeight()) {
+                    continue;
+                }
+                int area = width * height;
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = box;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
+    }
+
+    // The equity card does not scroll. Drag the visible position row, left of and above the circular button.
+    private void scrollPortfolioListUp() {
+        Dimension window = driver.manage().window().getSize();
+        int startX = (int) (window.getWidth() * 0.18);
+        int aboveButtonY = egmPortfolioTapLimitY();
+        int startY = Math.min(portfolioCardDragStartY(aboveButtonY), aboveButtonY);
+        int endY = Math.max(px(72), startY - px(160));
+        if (endY >= startY) {
+            endY = Math.max(0, startY - px(40));
+        }
+        System.out.println("Dragging the portfolio position row up because the row button was not tappable, from "
+                + startX + "," + startY + " to " + startX + "," + endY);
+        ((JavascriptExecutor) driver).executeScript("mobile: dragGesture", Map.of(
+                "startX", startX,
+                "startY", startY,
+                "endX", startX,
+                "endY", endY,
+                "speed", 1200
+        ));
+        try {
+            Thread.sleep(400);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // Use the lowest Buy, Sell, or Lots label that is still above the circular action button.
+    private int portfolioCardDragStartY(int aboveButtonY) {
+        int listTop = listAreaTopY();
+        int best = -1;
+        for (WebElement label : driver.findElements(By.xpath(
+                "//*[@text='Buy' or @text='BUY' or @text='Sell' or @text='SELL' or @text='Lots'"
+                        + " or @content-desc='Buy' or @content-desc='BUY' or @content-desc='Sell'"
+                        + " or @content-desc='SELL' or @content-desc='Lots']"))) {
+            try {
+                int[] box = visibleBox(label);
+                if (box == null) {
+                    continue;
+                }
+                int centerY = (box[1] + box[3]) / 2;
+                if (centerY < listTop || centerY > aboveButtonY) {
+                    continue;
+                }
+                if (centerY > best) {
+                    best = centerY;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        if (best > 0) {
+            return best;
+        }
+        return Math.max(listTop + px(24), aboveButtonY - px(24));
+    }
+
+    private boolean closePositionPageOpened(int seconds) {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(Math.max(1, seconds)))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> closePositionLabelPresent());
+            return true;
+        } catch (TimeoutException e) {
+            return false;
         }
     }
 

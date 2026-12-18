@@ -71,6 +71,8 @@ public class GetPageElement {
         waitAndCapture(positionDetailsTitle(), 10);
         waitForLabel("Direction");
         capturePageSource();
+        // The Volume label can be dumped before its Lots value. APP-224 reads that value next.
+        waitForPositionVolumeValue();
     }
 
     public void waitAndCaptureIfNeeded(By locator, int seconds) {
@@ -209,6 +211,11 @@ public class GetPageElement {
         if (value == null && "Price".equals(uiLabel)) {
             value = plausible(uiLabel, findSequentialOverlayValue(uiLabel));
         }
+        // Lots fallback runs only after the existing snapshot strategies return null,
+        // and only inside an open details section.
+        if (value == null && isVolumeLabel(uiLabel)) {
+            value = plausible(uiLabel, volumeAfterLabel());
+        }
         return value;
     }
 
@@ -233,6 +240,12 @@ public class GetPageElement {
                 return "Direction";
             case "Qty":
                 return "Volume";
+            case "Validity":
+                // EGM labels this field Expiration on confirmation and pending-order details.
+                if ("EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+                    return "Expiration";
+                }
+                return label;
             default:
                 return label;
         }
@@ -336,6 +349,7 @@ public class GetPageElement {
                 "Close Position",
                 "Order Type",
                 "Validity",
+                "Expiration",
                 "Target",
                 "Target Price",
                 "Product Name",
@@ -755,7 +769,7 @@ public class GetPageElement {
         int bestScore = Integer.MAX_VALUE;
         while (tag.find()) {
             String node = tag.group();
-            if (!node.contains("text=\"" + uiLabel + "\"")) {
+            if (!nodeHasLabel(node, uiLabel)) {
                 continue;
             }
             Matcher bounds = Pattern.compile(
@@ -1117,6 +1131,92 @@ public class GetPageElement {
         return null;
     }
 
+    // Fallback only. Prefer the Lots text on the Volume row, then the first Lots token
+    // after that label inside the details section. Bare numbers stay on the existing path.
+    private String volumeAfterLabel() {
+        String source = pageSource();
+        if (source == null || source.isBlank()) {
+            return null;
+        }
+        int headerAt = detailsHeaderOffset(source);
+        // Confirmation and ticket screens have no details title. Do not scan those dumps.
+        if (headerAt < 0) {
+            return null;
+        }
+        String section = source.substring(headerAt);
+        int labelAt = indexOfVolumeLabel(section);
+        if (labelAt < 0) {
+            return null;
+        }
+        String after = section.substring(labelAt);
+        Rect labelRect = labelBoundsFromPageSource("Volume");
+        if (labelRect != null) {
+            String beside = pickVolumeBesideLabel(labelRect, volumeHitsIn(after));
+            if (containsLot(beside)) {
+                logInfo("Found Volume on the same row after the label: " + beside);
+                return beside;
+            }
+        }
+        Matcher attr = Pattern.compile(
+                "(?:^|[\\s])(?:text|content-desc|contentDescription|name|hint)=\"([^\"]+)\""
+        ).matcher(after);
+        while (attr.find()) {
+            String token = extractVolumeToken(attr.group(1));
+            if (containsLot(token)) {
+                logInfo("Found Volume lots token after the label: " + token);
+                return token;
+            }
+        }
+        return null;
+    }
+
+    private int indexOfVolumeLabel(String source) {
+        int textAt = source.indexOf("text=\"Volume\"");
+        int descAt = source.indexOf("content-desc=\"Volume\"");
+        if (textAt < 0) {
+            return descAt;
+        }
+        if (descAt < 0) {
+            return textAt;
+        }
+        return Math.min(textAt, descAt);
+    }
+
+    private boolean containsLot(String token) {
+        return token != null && token.toLowerCase(Locale.ROOT).contains("lot");
+    }
+
+    // Existing resolvers first. The Lots fallback is used only when those return null.
+    private String positionDetailsVolumeValue() {
+        String value = resolveVolumeValue();
+        if (value != null) {
+            return value;
+        }
+        return volumeAfterLabel();
+    }
+
+    // The Volume label can arrive before "0.50 Lots". Recapture until that value is present.
+    private void waitForPositionVolumeValue() {
+        long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+        while (true) {
+            capturePageSource();
+            if (positionDetailsVolumeValue() != null) {
+                logInfo("Position details volume value is in the hierarchy");
+                return;
+            }
+            if (System.nanoTime() >= deadline) {
+                logWarn("Position details volume value was not in the hierarchy");
+                return;
+            }
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
     private String pickVolumeBesideLabel(Rect labelRect, List<VolumeHit> hits) {
         if (labelRect == null) {
             return null;
@@ -1199,8 +1299,11 @@ public class GetPageElement {
     }
 
     private List<VolumeHit> volumeHitsFromPageSource() {
+        return volumeHitsIn(pageSource());
+    }
+
+    private List<VolumeHit> volumeHitsIn(String source) {
         List<VolumeHit> hits = new ArrayList<>();
-        String source = pageSource();
         if (source == null || source.isBlank()) {
             return hits;
         }
@@ -1237,15 +1340,23 @@ public class GetPageElement {
     }
 
     private void waitForLabel(String uiLabel) {
+        String xpath = "Volume".equals(uiLabel)
+                ? "//*[@text=\"Volume\" or @content-desc=\"Volume\"]"
+                : "//*[@text=\"" + uiLabel + "\"]";
         try {
             new WebDriverWait(driver, Duration.ofSeconds(8))
                     .ignoring(StaleElementReferenceException.class)
-                    .until(d -> !d.findElements(
-                            By.xpath("//*[@text=\"" + uiLabel + "\"]")
-                    ).isEmpty());
+                    .until(d -> !d.findElements(By.xpath(xpath)).isEmpty());
         } catch (TimeoutException e) {
             logWarn("Label was not visible: " + uiLabel);
         }
+    }
+
+    private boolean nodeHasLabel(String node, String uiLabel) {
+        if (node.contains("text=\"" + uiLabel + "\"")) {
+            return true;
+        }
+        return "Volume".equals(uiLabel) && node.contains("content-desc=\"Volume\"");
     }
 
     private boolean isBlank(String value) {
@@ -1401,6 +1512,7 @@ public class GetPageElement {
                 "Order Time",
                 "Position ID",
                 "Validity",
+                "Expiration",
                 "Target Price",
                 "Order Type",
                 "Est. Margin"
@@ -1697,6 +1809,10 @@ public class GetPageElement {
         );
         if (labels.isEmpty()) {
             labels = findElementsRecovering(By.xpath("//*[@text=\"" + uiLabel + "\"]"));
+        }
+        // EGM can keep the Volume label on content-desc when the text attribute is empty.
+        if (labels.isEmpty() && "Volume".equals(uiLabel)) {
+            labels = findElementsRecovering(By.xpath("//*[@content-desc=\"Volume\"]"));
         }
         for (WebElement label : labels) {
             try {

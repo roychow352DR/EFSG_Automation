@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EIEHK @AppTest
+    @App @Smoke @Regression @Trade @EIEHK @AppTest @EGM
     Scenario: User sees a product code is displayed correctly on edit position page
       Given the user launch the app
       And the user logs in on the App login page
