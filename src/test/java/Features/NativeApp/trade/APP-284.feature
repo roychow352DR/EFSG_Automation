@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest
+  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM @AppTest
   Scenario: User can cancel limit pending order successfully
     Given the user launch the app
     And the user logs in on the App login page

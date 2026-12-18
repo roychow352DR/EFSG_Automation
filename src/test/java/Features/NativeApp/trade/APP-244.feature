@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
     Scenario: User can edit position successfully
       Given the user launch the app
       And the user logs in on the App login page
@@ -17,7 +17,6 @@ Feature: Native App trade
       And the user taps button "Edit Position" on the confirmation pop up
       And the user taps "detail" cta button on the app trade view
       Then the user sees market order values are displayed correctly with the user input value on the position details page
-
 
 
 

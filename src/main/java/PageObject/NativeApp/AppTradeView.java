@@ -838,6 +838,10 @@ public class AppTradeView {
         if (isEditOrModifyUiVisible()) {
             return;
         }
+        if (isEgm() && isPendingOrderFlow()) {
+            openEgmPendingModify();
+            return;
+        }
         if (isEgm() && !isPendingOrderFlow()) {
             openEgmModifyPosition();
             return;
@@ -1093,6 +1097,10 @@ public class AppTradeView {
         if (detailsFormVisible()) {
             return;
         }
+        if (isEgm() && isPendingOrderFlow()) {
+            openEgmPendingDetails();
+            return;
+        }
         if (isEgm() && !isPendingOrderFlow()) {
             openEgmPositionDetails();
             return;
@@ -1328,7 +1336,13 @@ public class AppTradeView {
         if (resolveTradeRowBounds() != null) {
             return true;
         }
-        return isEgm() && topEgmCloseButton() != null;
+        if (!isEgm()) {
+            return false;
+        }
+        if (isPendingOrderFlow() && !egmPendingCancelHits().isEmpty()) {
+            return true;
+        }
+        return topEgmCloseButton() != null;
     }
 
     private Point firstRowCtaPoint(String buttonName) {
@@ -1450,7 +1464,8 @@ public class AppTradeView {
     }
 
     private int[] visibleBox(WebElement element) {
-        int[] bounds = parseBounds(elementAttribute(element, "bounds"));
+        // getAttribute("bounds") is often empty. The XML bounds stay correct when location is 0,0.
+        int[] bounds = parseBounds(boundsAttribute(element));
         if (bounds != null && bounds[2] > bounds[0] && bounds[3] > bounds[1]) {
             return bounds;
         }
@@ -1469,6 +1484,24 @@ public class AppTradeView {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private String boundsAttribute(WebElement element) {
+        try {
+            String dom = element.getDomAttribute("bounds");
+            if (dom != null && !dom.isBlank() && !"null".equalsIgnoreCase(dom)) {
+                return dom;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            String property = element.getDomProperty("bounds");
+            if (property != null && !property.isBlank() && !"null".equalsIgnoreCase(property)) {
+                return property;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return elementAttribute(element, "bounds");
     }
 
     private String elementAttribute(WebElement element, String name) {
@@ -2677,13 +2710,56 @@ public class AppTradeView {
             tapPendingCloseCta();
             return;
         }
+        if (isEgm()) {
+            openEgmClosePositionPage();
+            return;
+        }
         openClosePositionPage();
         if (!isClosePositionPageOpen(5) && !isCancelOrderPromptVisible()) {
             throw new TimeoutException("Close Position page did not open after tapping the close CTA");
         }
     }
 
+    // Opens Close Position from the EGM card Close. Does not submit the close.
+    private void openEgmClosePositionPage() {
+        revealEgmOpenPositionsIfNeeded(topEgmCloseButton() != null);
+        WebElement closeButton;
+        try {
+            closeButton = new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> topEgmCloseButton());
+        } catch (TimeoutException e) {
+            throw new TimeoutException("EGM open position card was not visible", e);
+        }
+        getPageElement.logInfo("Tapping EGM Close on the open position card");
+        tapEgmCardControl(closeButton);
+        if (isClosePositionPageOpen(8)) {
+            return;
+        }
+        WebElement retry = topEgmCloseButton();
+        if (retry != null) {
+            getPageElement.logInfo("Retrying EGM Close on the open position card");
+            tapEgmCardControl(retry);
+        }
+        if (!isClosePositionPageOpen(5)) {
+            throw new TimeoutException("Close Position page did not open after tapping the close CTA");
+        }
+    }
+
+    // Card controls report location 0,0. Tap the bounds that identified the button.
+    private void tapEgmCardControl(WebElement button) {
+        int[] box = visibleBox(button);
+        if (box == null) {
+            throw new TimeoutException("EGM Close button bounds were not available");
+        }
+        abs.tapAt((box[0] + box[2]) / 2, (box[1] + box[3]) / 2);
+    }
+
     private void tapPendingCloseCta() {
+        if (isEgm()) {
+            tapEgmPendingCancel();
+            return;
+        }
         int[] row = resolveTradeRowBounds();
         Point fromIcons = row == null ? null : ctaFromRightmostIcons(
                 "close", compactIconsOnRow(row[1], row[1] + row[3]));
@@ -3294,15 +3370,130 @@ public class AppTradeView {
         return values;
     }
 
-    public String getDialogueTextAos() {
-        String dialogText = "";
-        if (driver instanceof AndroidDriver) {
-            dialogText = abs.captureTransientText(
-                    () -> dialogueTextAos,
-                    Duration.ofSeconds(5)
-            );
+    public String getDialogueTextAos(String expectedMessage) {
+        if (!(driver instanceof AndroidDriver)) {
+            return "";
         }
-        return dialogText;
+        if (isEgm()) {
+            return egmDialogueText(expectedMessage);
+        }
+        return abs.captureTransientText(
+                () -> dialogueTextAos,
+                Duration.ofSeconds(5)
+        );
+    }
+
+    // EGM shows a short toast. The sentence can be split across two lines and is not an overlay TextView.
+    private String egmDialogueText(String expectedMessage) {
+        String expected = normalizeDialogueMessage(expectedMessage);
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(5))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> egmDialogueMessage(expected));
+        } catch (TimeoutException e) {
+            throw new RuntimeException("Transient text not found within timeout", e);
+        }
+    }
+
+    private String egmDialogueMessage(String expected) {
+        if (expected.isBlank()) {
+            return null;
+        }
+        List<WebElement> elements = safeFindElements(dialogueMessageLocator(expected));
+        String fromElements = dialogueMessage(liveDialogueLabels(elements), expected);
+        if (fromElements != null) {
+            return fromElements;
+        }
+        return dialogueMessage(sourceDialogueLabels(), expected);
+    }
+
+    private By dialogueMessageLocator(String expected) {
+        String prefix = dialoguePrefix(expected);
+        String suffix = dialogueSuffix(expected);
+        return By.xpath(
+                "//*[contains(@text," + xpathLiteral(expected) + ")"
+                        + " or contains(@content-desc," + xpathLiteral(expected) + ")"
+                        + " or contains(@text," + xpathLiteral(prefix) + ")"
+                        + " or contains(@content-desc," + xpathLiteral(prefix) + ")"
+                        + " or @text=" + xpathLiteral(suffix)
+                        + " or @content-desc=" + xpathLiteral(suffix) + "]"
+        );
+    }
+
+    private String dialoguePrefix(String expected) {
+        int split = expected.lastIndexOf(' ');
+        return split < 0 ? expected : expected.substring(0, split);
+    }
+
+    private String dialogueSuffix(String expected) {
+        int split = expected.lastIndexOf(' ');
+        return split < 0 ? expected : expected.substring(split + 1);
+    }
+
+    private List<String> liveDialogueLabels(List<WebElement> elements) {
+        List<String> labels = new ArrayList<>();
+        for (WebElement element : elements) {
+            try {
+                addDialogueLabel(labels, elementAttribute(element, "text"));
+                addDialogueLabel(labels, elementAttribute(element, "content-desc"));
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return labels;
+    }
+
+    private List<String> sourceDialogueLabels() {
+        List<String> labels = new ArrayList<>();
+        Matcher attributes = Pattern.compile("(?:text|content-desc|contentDescription)=\"([^\"]*)\"")
+                .matcher(egmPageSource());
+        while (attributes.find()) {
+            addDialogueLabel(labels, xmlText(attributes.group(1)).replace("&#10;", " "));
+        }
+        return labels;
+    }
+
+    private void addDialogueLabel(List<String> labels, String value) {
+        if (value == null || value.isBlank()) {
+            return;
+        }
+        labels.add(value.trim());
+    }
+
+    // Matches the full sentence, or the same sentence split before its last word.
+    private String dialogueMessage(List<String> labels, String expected) {
+        for (String label : labels) {
+            if (expected.equals(normalizeDialogueMessage(label))) {
+                return expected;
+            }
+        }
+        String prefix = dialoguePrefix(expected);
+        String suffix = dialogueSuffix(expected);
+        if (prefix.equals(expected)) {
+            return null;
+        }
+        for (int i = 0; i < labels.size(); i++) {
+            if (!prefix.equals(normalizeDialogueMessage(labels.get(i)))) {
+                continue;
+            }
+            for (int j = i + 1; j < labels.size(); j++) {
+                String next = normalizeDialogueMessage(labels.get(j));
+                if (next.isBlank() || prefix.equals(next)) {
+                    continue;
+                }
+                if (suffix.equals(next)) {
+                    return expected;
+                }
+                break;
+            }
+        }
+        return null;
+    }
+
+    private String normalizeDialogueMessage(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace('\n', ' ').replaceAll("\\s+", " ").trim();
     }
 
     public void cancelPendingOrderInDetail() {
@@ -3380,31 +3571,247 @@ public class AppTradeView {
         }
         waitUntilOverlayGone();
         hideAndroidKeyboard();
-        for (int attempt = 0; attempt < 4 && !appFooterVisible(); attempt++) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            if (dismissExitAppPromptIfShown()) {
+                getPageElement.logInfo("Dismissed the exit prompt");
+            }
+            if (exitPromptVisible()) {
+                throw new TimeoutException("Exit prompt stayed visible after tapping back");
+            }
+            if (mainShellVisible()) {
+                getPageElement.logInfo("Main shell is visible; skipping further back");
+                return;
+            }
             if (attempt < 2) {
                 tapHeaderBack();
-            } else {
+            } else if (stillOnTradeView()) {
                 getPageElement.logInfo("Footer still hidden; pressing Android back");
                 pressAndroidBack();
+            } else {
+                getPageElement.logInfo("Trade view is gone; skipping Android back");
+                return;
             }
-            waitUntilOverlayGone();
+            if (!exitPromptVisible()) {
+                waitUntilOverlayGone();
+            }
             if (stillOnTradeView()) {
                 getPageElement.logInfo("Still on trade view after back attempt " + (attempt + 1));
             }
         }
+        dismissExitAppPromptIfShown();
+        if (exitPromptVisible()) {
+            throw new TimeoutException("Exit prompt stayed visible after tapping back");
+        }
     }
 
-    private boolean appFooterVisible() {
+    // EGM's footer is Markets / Portfolio / Discover / Me. Other entities use Home / Portfolio.
+    private boolean mainShellVisible() {
+        if (exitPromptVisible()) {
+            return false;
+        }
         try {
             return new WebDriverWait(driver, Duration.ofSeconds(2))
                     .ignoring(StaleElementReferenceException.class)
-                    .until(d -> !d.findElements(By.xpath(
-                            "//*[@text='Portfolio' or @content-desc='Portfolio']")).isEmpty()
-                            && !d.findElements(By.xpath(
-                            "//*[@text='Home' or @content-desc='Home']")).isEmpty());
+                    .until(d -> shellFooterVisible());
         } catch (TimeoutException e) {
             return false;
         }
+    }
+
+    private boolean shellFooterVisible() {
+        return footerLabelOnScreen("Portfolio")
+                && (footerLabelOnScreen("Home") || footerLabelOnScreen("Markets"));
+    }
+
+    private static final By EXIT_PROMPT_TITLE = By.xpath(
+            "//*[@text='Are you sure to exit?' or @content-desc='Are you sure to exit?']"
+    );
+
+    private boolean exitPromptVisible() {
+        return exitPromptTitleBox() != null;
+    }
+
+    private boolean dismissExitAppPromptIfShown() {
+        int[] titleBox = exitPromptTitleBox();
+        if (titleBox == null) {
+            return false;
+        }
+        WebElement close = exitPromptCloseButton(titleBox);
+        if (close == null) {
+            getPageElement.logInfo("Exit prompt close control was not found");
+            return false;
+        }
+        int[] box = visibleBox(close);
+        getPageElement.logInfo("Dismissing exit prompt with the close control at "
+                + (box == null ? "unknown" : (box[0] + box[2]) / 2 + "," + (box[1] + box[3]) / 2));
+        try {
+            abs.tapElement(close);
+        } catch (StaleElementReferenceException e) {
+            return false;
+        }
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(3))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> exitPromptTitleBox() == null);
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    private int[] exitPromptTitleBox() {
+        for (WebElement title : safeFindElements(EXIT_PROMPT_TITLE)) {
+            try {
+                int[] box = visibleBox(title);
+                if (boxOnScreen(box)) {
+                    return box;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return null;
+    }
+
+    // The close icon sits on the title row, inside the card and above the OK button.
+    private WebElement exitPromptCloseButton(int[] titleBox) {
+        int[] okBox = exitPromptOkBox(titleBox);
+        List<WebElement> candidates = exitPromptCardCandidates();
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        int titleMidY = (titleBox[1] + titleBox[3]) / 2;
+        int titleMidX = (titleBox[0] + titleBox[2]) / 2;
+        int rowSlop = px(28);
+        WebElement best = null;
+        int bestRight = Integer.MIN_VALUE;
+        for (WebElement candidate : candidates) {
+            try {
+                String label = normalizePromptLabel(promptLabel(candidate));
+                if (label.equals("ok") || label.contains("are you sure")) {
+                    continue;
+                }
+                int[] box = visibleBox(candidate);
+                if (!boxOnScreen(box)) {
+                    continue;
+                }
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                if (width < 16 || height < 16 || width > px(72) || height > px(72)) {
+                    continue;
+                }
+                int midY = (box[1] + box[3]) / 2;
+                int midX = (box[0] + box[2]) / 2;
+                if (Math.abs(midY - titleMidY) > rowSlop || midX <= titleMidX) {
+                    continue;
+                }
+                if (okBox != null && (box[0] < okBox[0] - px(8) || box[2] > okBox[2] + px(8)
+                        || box[3] > okBox[1] + px(4))) {
+                    continue;
+                }
+                if (box[2] > bestRight) {
+                    bestRight = box[2];
+                    best = candidate;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
+    }
+
+    private int[] exitPromptOkBox(int[] titleBox) {
+        int titleMidX = (titleBox[0] + titleBox[2]) / 2;
+        int[] best = null;
+        int bestTop = Integer.MAX_VALUE;
+        for (WebElement ok : safeFindElements(By.xpath("//*[@text='OK' or @content-desc='OK']"))) {
+            try {
+                int[] box = visibleBox(ok);
+                if (!boxOnScreen(box) || box[1] < titleBox[3] - px(8)) {
+                    continue;
+                }
+                if (titleMidX < box[0] || titleMidX > box[2]) {
+                    continue;
+                }
+                if (box[2] - box[0] < px(80)) {
+                    continue;
+                }
+                if (box[1] < bestTop) {
+                    bestTop = box[1];
+                    best = box;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
+    }
+
+    private List<WebElement> exitPromptCardCandidates() {
+        List<WebElement> candidates = new ArrayList<>();
+        WebElement card = exitPromptCard();
+        if (card == null) {
+            return candidates;
+        }
+        try {
+            candidates.addAll(card.findElements(By.xpath(".//*[@clickable='true']")));
+            candidates.addAll(card.findElements(By.className("com.horcrux.svg.SvgView")));
+        } catch (StaleElementReferenceException ignored) {
+            return new ArrayList<>();
+        }
+        return candidates;
+    }
+
+    // Keep the search inside the dialog. A full-screen ancestor would include the watchlist icons behind it.
+    private WebElement exitPromptCard() {
+        Dimension window = driver.manage().window().getSize();
+        int maxWidth = (int) (window.getWidth() * 0.92);
+        int maxHeight = (int) (window.getHeight() * 0.85);
+        for (WebElement title : safeFindElements(EXIT_PROMPT_TITLE)) {
+            try {
+                if (!boxOnScreen(visibleBox(title))) {
+                    continue;
+                }
+                List<WebElement> overlays = title.findElements(
+                        By.xpath("./ancestor::*[@resource-id='RNE__Overlay']"));
+                WebElement overlayCard = smallestCardContainingOk(overlays, maxWidth, maxHeight);
+                if (overlayCard != null) {
+                    return overlayCard;
+                }
+                List<WebElement> ancestors = title.findElements(By.xpath("./ancestor::*"));
+                WebElement ancestorCard = smallestCardContainingOk(ancestors, maxWidth, maxHeight);
+                if (ancestorCard != null) {
+                    return ancestorCard;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private WebElement smallestCardContainingOk(List<WebElement> containers, int maxWidth, int maxHeight) {
+        WebElement best = null;
+        int bestArea = Integer.MAX_VALUE;
+        for (WebElement container : containers) {
+            try {
+                int[] box = visibleBox(container);
+                if (!boxOnScreen(box)) {
+                    continue;
+                }
+                int width = box[2] - box[0];
+                int height = box[3] - box[1];
+                if (width > maxWidth || height > maxHeight) {
+                    continue;
+                }
+                if (container.findElements(By.xpath(".//*[@text='OK' or @content-desc='OK']")).isEmpty()) {
+                    continue;
+                }
+                int area = width * height;
+                if (area < bestArea) {
+                    bestArea = area;
+                    best = container;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return best;
     }
 
     private boolean stillOnTradeView() {
@@ -4524,16 +4931,68 @@ public class AppTradeView {
         return countVisiblePendingRows();
     }
 
+    // The created card is identified by direction, Limit/Stop, and price. A missing identity is not an empty list.
+    public boolean createdPendingOrderDisappeared() {
+        if (!(driver instanceof AndroidDriver)) {
+            return false;
+        }
+        if (!createdPendingOrderIdentityPresent()) {
+            getPageElement.logInfo("Created pending order identity was missing");
+            return false;
+        }
+        waitUntilOverlayGone();
+        tapListTab("Pending Orders");
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(10))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> createdPendingOrderAbsentOnReadableSnapshot() ? Boolean.TRUE : null);
+            return true;
+        } catch (TimeoutException e) {
+            getPageElement.logInfo(
+                    "Created pending order was still visible, or the pending list hierarchy was not readable");
+            return false;
+        }
+    }
+
+    // A failed or empty hierarchy is unknown. Only a readable snapshot can show the created card is gone.
+    private boolean createdPendingOrderAbsentOnReadableSnapshot() {
+        String source;
+        try {
+            source = driver.getPageSource();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (source == null || source.isBlank()) {
+            return false;
+        }
+        List<EgmUiNode> nodes = egmUiNodes(source);
+        if (nodes.isEmpty()) {
+            return false;
+        }
+        return egmCreatedPendingHit(egmPendingActionHits("Cancel", nodes)) == null;
+    }
+
+    private boolean createdPendingOrderIdentityPresent() {
+        String direction = selectedDirection == null ? "" : selectedDirection.trim();
+        String side = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        String price = AppInstrumentDetailsPage.stopOrderPrice;
+        return !direction.isBlank() && side != null && price != null && !price.isBlank();
+    }
+
     private void waitForPendingListRow() {
         try {
             new WebDriverWait(driver, Duration.ofSeconds(10))
                     .ignoring(StaleElementReferenceException.class)
-                    .until(d -> firstListRowBounds() != null);
+                    .until(d -> firstListRowBounds() != null
+                            || (isEgm() && !egmPendingCancelHits().isEmpty()));
         } catch (TimeoutException ignored) {
         }
     }
 
     private int countVisiblePendingRows() {
+        if (isEgm()) {
+            return countEgmPendingOrderCards();
+        }
         int fromType = countPendingTypeLabelsInList();
         if (fromType > 0) {
             return fromType;
@@ -4584,6 +5043,12 @@ public class AppTradeView {
     }
 
     private String firstPendingOrderFingerprint() {
+        if (isEgm()) {
+            String egmRow = egmPendingOrderFingerprint();
+            if (!egmRow.isBlank()) {
+                return egmRow;
+            }
+        }
         int[] row = firstListRowBounds();
         if (row == null) {
             return "";
@@ -4610,6 +5075,9 @@ public class AppTradeView {
     }
 
     private boolean isCreatedPendingOrderOnList() {
+        if (isEgm()) {
+            return egmCreatedPendingOrderVisible();
+        }
         int visibleRows = countVisiblePendingRows();
         if (visibleRows > pendingOrdersCount) {
             return true;
@@ -4627,6 +5095,552 @@ public class AppTradeView {
         String orderType = AppInstrumentDetailsPage.stopOrderType;
         return orderType != null && !orderType.isBlank()
                 && currentUpper.contains(orderType.toUpperCase(Locale.ROOT));
+    }
+
+    // EGM pending cards show separate Buy/Sell and Stop/Limit chips, plus a wide Cancel button.
+    // Live elements go stale on each quote tick and often report location 0,0, so one page-source
+    // snapshot supplies both the button bounds and the labels on that card.
+    private int countEgmPendingOrderCards() {
+        List<int[]> cards = new ArrayList<>();
+        for (EgmPendingHit hit : egmPendingCancelHits()) {
+            boolean sameCard = false;
+            for (int[] box : cards) {
+                if (cancelBoxesShareCard(box, hit.box)) {
+                    sameCard = true;
+                    break;
+                }
+            }
+            if (!sameCard) {
+                cards.add(hit.box);
+            }
+        }
+        return cards.size();
+    }
+
+    // A Cancel label and its parent button overlap. Separate cards are stacked and do not overlap.
+    private boolean cancelBoxesShareCard(int[] left, int[] right) {
+        return left[1] < right[3] && right[1] < left[3];
+    }
+
+    private boolean egmCreatedPendingOrderVisible() {
+        return egmCreatedPendingCancelHit() != null;
+    }
+
+    private String egmPendingOrderFingerprint() {
+        EgmPendingHit hit = egmCreatedPendingCancelHit();
+        if (hit == null) {
+            hit = topEgmPendingCancelHit();
+        }
+        if (hit == null) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder();
+        if (hit.direction != null) {
+            text.append(hit.direction).append('|');
+        }
+        if (hit.side != null) {
+            text.append(hit.side).append('|');
+        }
+        if (hit.price != null) {
+            text.append(hit.price).append('|');
+        }
+        return text.toString();
+    }
+
+    // EGM pending cards place Modify beside Cancel. Match the created order, then tap that button's bounds center.
+    private void openEgmPendingModify() {
+        revealListForCurrentOrder();
+        int[] point = waitForEgmPendingModifyPoint();
+        getPageElement.logInfo("Tapping EGM Modify on the pending order card at " + point[0] + "," + point[1]);
+        abs.tapAt(point[0], point[1]);
+        if (isEditOrModifyOpen(8)) {
+            return;
+        }
+        int[] retry = egmPendingModifyPoint();
+        if (retry != null) {
+            getPageElement.logInfo("Retrying EGM Modify on the pending order card at " + retry[0] + "," + retry[1]);
+            abs.tapAt(retry[0], retry[1]);
+        }
+        if (!isEditOrModifyOpen(5)) {
+            throw new TimeoutException("Edit or Modify page did not open after tapping the edit CTA");
+        }
+    }
+
+    // The pending-card detail control is the unlabeled chevron on the Buy/Stop row, above Modify and Cancel.
+    private void openEgmPendingDetails() {
+        revealListForCurrentOrder();
+        int[] point = waitForEgmPendingDetailPoint();
+        getPageElement.logInfo("Tapping EGM detail chevron on the pending order card at "
+                + point[0] + "," + point[1]);
+        abs.tapAt(point[0], point[1]);
+        if (waitForDetailsForm(8)) {
+            return;
+        }
+        int[] retry = egmPendingDetailPoint();
+        if (retry != null) {
+            getPageElement.logInfo("Retrying EGM detail chevron on the pending order card at "
+                    + retry[0] + "," + retry[1]);
+            abs.tapAt(retry[0], retry[1]);
+        }
+        if (!waitForDetailsForm(5)) {
+            throw new TimeoutException("Details page did not open after tapping the detail CTA");
+        }
+    }
+
+    private int[] waitForEgmPendingDetailPoint() {
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> egmPendingDetailPoint());
+        } catch (TimeoutException e) {
+            logEgmPendingDetailMiss();
+            throw new TimeoutException("EGM pending order detail chevron was not visible", e);
+        }
+    }
+
+    private int[] egmPendingDetailPoint() {
+        List<EgmUiNode> nodes = egmUiNodes(egmPageSource());
+        EgmPendingHit card = egmPendingDetailCard(nodes);
+        if (card == null) {
+            return null;
+        }
+        int[] chevron = egmPendingDetailChevron(nodes, card.box);
+        if (chevron == null) {
+            return null;
+        }
+        return new int[]{
+                (chevron[0] + chevron[2]) / 2,
+                (chevron[1] + chevron[3]) / 2
+        };
+    }
+
+    // After a pending-order edit the card shows editPrice. The original stopOrderPrice remains for an unedited card.
+    private EgmPendingHit egmPendingDetailCard(List<EgmUiNode> nodes) {
+        String edited = AppInstrumentDetailsPage.editPrice;
+        if (edited != null && !edited.isBlank()) {
+            EgmPendingHit editedCard = egmPendingDetailCard(nodes, edited);
+            if (editedCard != null) {
+                return editedCard;
+            }
+        }
+        return egmPendingDetailCard(nodes, AppInstrumentDetailsPage.stopOrderPrice);
+    }
+
+    private EgmPendingHit egmPendingDetailCard(List<EgmUiNode> nodes, String expectedPrice) {
+        EgmPendingHit card = egmCreatedPendingHit(egmPendingActionHits("Cancel", nodes, expectedPrice));
+        if (card == null) {
+            card = egmCreatedPendingHit(egmPendingActionHits("Modify", nodes, expectedPrice));
+        }
+        return card;
+    }
+
+    // One snapshot supplies the card and its header chevron. The outer ViewGroup is larger than the inner SVG.
+    private int[] egmPendingDetailChevron(List<EgmUiNode> nodes, int[] button) {
+        int bandTop = button[1] - px(120);
+        int bandBottom = button[1];
+        int minX = (int) (driver.manage().window().getSize().getWidth() * 0.75);
+        int[] best = null;
+        int bestArea = -1;
+        boolean bestIsViewGroup = false;
+        for (EgmUiNode node : nodes) {
+            if (!node.isUnlabeled()) {
+                continue;
+            }
+            int[] box = node.box;
+            if (!boxOnScreen(box) || box[0] < minX) {
+                continue;
+            }
+            int width = box[2] - box[0];
+            int height = box[3] - box[1];
+            if (width < 8 || width > 96 || height < 8 || height > 96) {
+                continue;
+            }
+            int centerY = (box[1] + box[3]) / 2;
+            if (centerY < bandTop || centerY > bandBottom) {
+                continue;
+            }
+            int area = width * height;
+            boolean viewGroup = node.className.endsWith("ViewGroup");
+            if (best == null
+                    || area > bestArea
+                    || (area == bestArea && viewGroup && !bestIsViewGroup)) {
+                best = box;
+                bestArea = area;
+                bestIsViewGroup = viewGroup;
+            }
+        }
+        return best;
+    }
+
+    private void logEgmPendingDetailMiss() {
+        String direction = selectedDirection == null ? "" : selectedDirection.trim();
+        String side = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        String price = AppInstrumentDetailsPage.stopOrderPrice;
+        String edited = AppInstrumentDetailsPage.editPrice;
+        getPageElement.logInfo("EGM pending detail chevron was not matched. expected="
+                + direction + "|" + side + "|" + price
+                + " edited=" + (edited == null ? "" : edited));
+    }
+
+    private int[] waitForEgmPendingModifyPoint() {
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> egmPendingModifyPoint());
+        } catch (TimeoutException e) {
+            logEgmPendingModifyMiss();
+            throw new TimeoutException("EGM pending order Modify button was not visible", e);
+        }
+    }
+
+    private int[] egmPendingModifyPoint() {
+        EgmPendingHit hit = egmCreatedPendingModifyHit();
+        if (hit == null) {
+            return null;
+        }
+        return new int[]{
+                (hit.box[0] + hit.box[2]) / 2,
+                (hit.box[1] + hit.box[3]) / 2
+        };
+    }
+
+    private void logEgmPendingModifyMiss() {
+        String direction = selectedDirection == null ? "" : selectedDirection.trim();
+        String side = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        String price = AppInstrumentDetailsPage.stopOrderPrice;
+        List<EgmPendingHit> hits = egmPendingModifyHits();
+        StringBuilder detail = new StringBuilder();
+        for (EgmPendingHit hit : hits) {
+            if (!detail.isEmpty()) {
+                detail.append("; ");
+            }
+            detail.append(hit.box[1]).append(',').append(hit.box[3])
+                    .append(' ').append(hit.direction)
+                    .append(' ').append(hit.side)
+                    .append(' ').append(hit.price);
+        }
+        getPageElement.logInfo("EGM pending Modify was not matched. expected="
+                + direction + "|" + side + "|" + price
+                + " hits=" + hits.size()
+                + " detail=[" + detail + "]");
+    }
+
+    private void tapEgmPendingCancel() {
+        int[] point;
+        try {
+            point = new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        EgmPendingHit hit = egmCreatedPendingCancelHit();
+                        if (hit == null) {
+                            return null;
+                        }
+                        return new int[]{
+                                (hit.box[0] + hit.box[2]) / 2,
+                                (hit.box[1] + hit.box[3]) / 2
+                        };
+                    });
+        } catch (TimeoutException e) {
+            logEgmPendingCancelMiss();
+            throw new TimeoutException("EGM pending order Cancel button was not visible", e);
+        }
+        getPageElement.logInfo("Tapping EGM Cancel on the pending order card at " + point[0] + "," + point[1]);
+        abs.tapAt(point[0], point[1]);
+    }
+
+    private void logEgmPendingCancelMiss() {
+        String direction = selectedDirection == null ? "" : selectedDirection.trim();
+        String side = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        String price = AppInstrumentDetailsPage.stopOrderPrice;
+        List<EgmPendingHit> hits = egmPendingCancelHits();
+        StringBuilder detail = new StringBuilder();
+        for (EgmPendingHit hit : hits) {
+            if (!detail.isEmpty()) {
+                detail.append("; ");
+            }
+            detail.append(hit.box[1]).append(',').append(hit.box[3])
+                    .append(' ').append(hit.direction)
+                    .append(' ').append(hit.side)
+                    .append(' ').append(hit.price);
+        }
+        getPageElement.logInfo("EGM pending Cancel was not matched. expected="
+                + direction + "|" + side + "|" + price
+                + " hits=" + hits.size()
+                + " detail=[" + detail + "] raw=[" + egmRawCancelBoxes() + "]");
+    }
+
+    private String egmRawCancelBoxes() {
+        StringBuilder boxes = new StringBuilder();
+        for (EgmUiNode node : egmUiNodes(egmPageSource())) {
+            if (!node.isCancel()) {
+                continue;
+            }
+            if (!boxes.isEmpty()) {
+                boxes.append("; ");
+            }
+            boxes.append(node.box[0]).append(',').append(node.box[1])
+                    .append(',').append(node.box[2]).append(',').append(node.box[3]);
+        }
+        return boxes.toString();
+    }
+
+    private EgmPendingHit egmCreatedPendingCancelHit() {
+        return egmCreatedPendingHit(egmPendingCancelHits());
+    }
+
+    private EgmPendingHit egmCreatedPendingModifyHit() {
+        return egmCreatedPendingHit(egmPendingModifyHits());
+    }
+
+    private EgmPendingHit egmCreatedPendingHit(List<EgmPendingHit> hits) {
+        String direction = selectedDirection == null ? "" : selectedDirection.trim();
+        String side = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        String price = AppInstrumentDetailsPage.stopOrderPrice;
+        if (direction.isBlank() || side == null || price == null || price.isBlank()) {
+            return null;
+        }
+        EgmPendingHit best = null;
+        for (EgmPendingHit hit : hits) {
+            if (!direction.equalsIgnoreCase(hit.direction)
+                    || !side.equalsIgnoreCase(hit.side)
+                    || hit.price == null) {
+                continue;
+            }
+            best = preferEgmPendingHit(best, hit);
+        }
+        return best;
+    }
+
+    private EgmPendingHit topEgmPendingCancelHit() {
+        EgmPendingHit best = null;
+        for (EgmPendingHit hit : egmPendingCancelHits()) {
+            if (best == null || hit.box[1] < best.box[1]) {
+                best = hit;
+            }
+        }
+        return best;
+    }
+
+    // Higher on the screen wins. On the same row, the wider node is the action button.
+    private EgmPendingHit preferEgmPendingHit(EgmPendingHit best, EgmPendingHit candidate) {
+        if (best == null || candidate.box[1] < best.box[1] - 12) {
+            return candidate;
+        }
+        int candidateWidth = candidate.box[2] - candidate.box[0];
+        int bestWidth = best.box[2] - best.box[0];
+        if (Math.abs(candidate.box[1] - best.box[1]) <= 24 && candidateWidth > bestWidth) {
+            return candidate;
+        }
+        return best;
+    }
+
+    private List<EgmPendingHit> egmPendingCancelHits() {
+        return egmPendingActionHits("Cancel");
+    }
+
+    private List<EgmPendingHit> egmPendingModifyHits() {
+        return egmPendingActionHits("Modify");
+    }
+
+    private List<EgmPendingHit> egmPendingActionHits(String action) {
+        return egmPendingActionHits(action, egmUiNodes(egmPageSource()));
+    }
+
+    private List<EgmPendingHit> egmPendingActionHits(String action, List<EgmUiNode> nodes) {
+        return egmPendingActionHits(action, nodes, AppInstrumentDetailsPage.stopOrderPrice);
+    }
+
+    private List<EgmPendingHit> egmPendingActionHits(String action, List<EgmUiNode> nodes,
+                                                     String expectedPrice) {
+        if (nodes == null || nodes.isEmpty()) {
+            return List.of();
+        }
+        Dimension window = driver.manage().window().getSize();
+        int minY = egmPendingListTop(nodes, window);
+        int maxY = egmPendingListBottom(nodes, window);
+        int maxWidth = (int) (window.getWidth() * 0.70);
+        int maxLabelWidth = (int) (window.getWidth() * 0.45);
+        List<EgmPendingHit> hits = new ArrayList<>();
+        for (EgmUiNode button : nodes) {
+            if (!button.hasLabel(action)) {
+                continue;
+            }
+            int[] box = button.box;
+            if (!boxOnScreen(box)) {
+                continue;
+            }
+            int height = box[3] - box[1];
+            int width = box[2] - box[0];
+            if (box[1] < minY || box[3] > maxY) {
+                continue;
+            }
+            // Observed EGM pending Modify and Cancel controls are about 569x121 px on a 480dpi screen.
+            if (height < px(24) || height > px(140) || width < px(48) || width > maxWidth) {
+                continue;
+            }
+            EgmPendingCard card = egmPendingCard(nodes, box[1], box[3], maxLabelWidth, expectedPrice);
+            if (card.hasDirectionAndSide()) {
+                hits.add(new EgmPendingHit(box, card.direction, card.side, card.price));
+            }
+        }
+        return hits;
+    }
+
+    private EgmPendingCard egmPendingCard(List<EgmUiNode> nodes, int buttonTop, int buttonBottom,
+                                          int maxLabelWidth, String expectedPrice) {
+        // 120dp covers this card's Buy/Stop and target. 220dp also reaches the previous card's price.
+        int bandTop = buttonTop - px(120);
+        int bandBottom = buttonBottom + px(8);
+        EgmPendingCard card = new EgmPendingCard();
+        for (EgmUiNode label : nodes) {
+            if (!label.className.endsWith("TextView")) {
+                continue;
+            }
+            int[] box = label.box;
+            if (!boxOnScreen(box)) {
+                continue;
+            }
+            int centerY = (box[1] + box[3]) / 2;
+            if (centerY < bandTop || centerY > bandBottom) {
+                continue;
+            }
+            int height = box[3] - box[1];
+            int width = box[2] - box[0];
+            if (height < 8 || height > px(80) || width <= 0) {
+                continue;
+            }
+            String text = label.label();
+            boolean compact = width <= maxLabelWidth;
+            if (compact && text.matches("(?i)(buy|sell)")) {
+                card.direction = text.toUpperCase(Locale.ROOT);
+            } else if (compact && text.matches("(?i)(stop|limit)")) {
+                card.side = text.toUpperCase(Locale.ROOT);
+            } else if (expectedPrice != null && !expectedPrice.isBlank()
+                    && textHasPrice(text, expectedPrice)) {
+                card.price = expectedPrice.trim();
+            }
+        }
+        return card;
+    }
+
+    private int egmPendingListBottom(List<EgmUiNode> nodes, Dimension window) {
+        int floor = (int) (window.getHeight() * 0.55);
+        int best = Integer.MAX_VALUE;
+        for (EgmUiNode ticket : nodes) {
+            int[] box = ticket.box;
+            if (!boxOnScreen(box) || box[1] < floor) {
+                continue;
+            }
+            if (box[2] - box[0] <= window.getWidth() * 0.15 || !egmQuoteAction(ticket)) {
+                continue;
+            }
+            best = Math.min(best, box[1]);
+        }
+        return best == Integer.MAX_VALUE ? window.getHeight() : best;
+    }
+
+    // The ticket group content-desc is "SELL, 9.7104". The inner SELL word is too narrow to use alone.
+    private boolean egmQuoteAction(EgmUiNode node) {
+        String text = node.text == null ? "" : node.text.trim();
+        if (node.className.endsWith("TextView") && text.matches("(?i)sell|buy")) {
+            return true;
+        }
+        String desc = node.contentDesc == null ? "" : node.contentDesc.trim();
+        return desc.matches("(?i)(sell|buy)\\b.*");
+    }
+
+    private int egmPendingListTop(List<EgmUiNode> nodes, Dimension window) {
+        Integer pendingBottom = egmTabBottom(nodes, "Pending Orders", window);
+        if (pendingBottom != null) {
+            return pendingBottom;
+        }
+        Integer positionsBottom = egmTabBottom(nodes, "Positions", window);
+        return positionsBottom != null ? positionsBottom : listAreaTopY();
+    }
+
+    private Integer egmTabBottom(List<EgmUiNode> nodes, String tabName, Dimension window) {
+        int maxY = (int) (window.getHeight() * 0.55);
+        int maxWidth = (int) (window.getWidth() * 0.70);
+        Integer bestBottom = null;
+        for (EgmUiNode tab : nodes) {
+            if (!tabName.equals(tab.text) && !tabName.equals(tab.contentDesc)) {
+                continue;
+            }
+            int[] box = tab.box;
+            if (!boxOnScreen(box) || box[3] > maxY) {
+                continue;
+            }
+            int height = box[3] - box[1];
+            int width = box[2] - box[0];
+            if (height < 8 || height > px(80) || width <= 0 || width > maxWidth) {
+                continue;
+            }
+            if (bestBottom == null || box[3] < bestBottom) {
+                bestBottom = box[3];
+            }
+        }
+        return bestBottom;
+    }
+
+    private String egmPageSource() {
+        try {
+            String source = driver.getPageSource();
+            return source == null ? "" : source;
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private List<EgmUiNode> egmUiNodes(String source) {
+        if (source == null || source.isBlank()) {
+            return List.of();
+        }
+        List<EgmUiNode> nodes = new ArrayList<>();
+        Matcher tags = Pattern.compile("<([\\w.]+)(\\s[^>]*)>").matcher(source);
+        while (tags.find()) {
+            String attrs = tags.group(2);
+            int[] box = parseBounds(xmlAttr(attrs, "bounds"));
+            if (box == null) {
+                continue;
+            }
+            String className = xmlAttr(attrs, "class");
+            if (className.isBlank()) {
+                className = tags.group(1);
+            }
+            nodes.add(new EgmUiNode(
+                    className,
+                    xmlText(xmlAttr(attrs, "text")),
+                    xmlText(firstXmlDesc(attrs)),
+                    box
+            ));
+        }
+        return nodes;
+    }
+
+    private String firstXmlDesc(String attrs) {
+        String desc = xmlAttr(attrs, "content-desc");
+        if (!desc.isBlank()) {
+            return desc;
+        }
+        return xmlAttr(attrs, "contentDescription");
+    }
+
+    private String xmlAttr(String attrs, String name) {
+        Matcher matcher = Pattern.compile("(?:^|\\s)" + Pattern.quote(name) + "=\"([^\"]*)\"")
+                .matcher(attrs);
+        return matcher.find() ? matcher.group(1) : "";
+    }
+
+    private String xmlText(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        return value.replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .trim();
     }
 
     public void selectList(String listName){
@@ -4914,6 +5928,63 @@ public class AppTradeView {
         private PositionMatch(PositionLabel direction, int top) {
             this.direction = direction;
             this.top = top;
+        }
+    }
+
+    private static final class EgmPendingCard {
+        private String direction;
+        private String side;
+        private String price;
+
+        private boolean hasDirectionAndSide() {
+            return direction != null && side != null;
+        }
+    }
+
+    private static final class EgmPendingHit {
+        private final int[] box;
+        private final String direction;
+        private final String side;
+        private final String price;
+
+        private EgmPendingHit(int[] box, String direction, String side, String price) {
+            this.box = box;
+            this.direction = direction;
+            this.side = side;
+            this.price = price;
+        }
+    }
+
+    private static final class EgmUiNode {
+        private final String className;
+        private final String text;
+        private final String contentDesc;
+        private final int[] box;
+
+        private EgmUiNode(String className, String text, String contentDesc, int[] box) {
+            this.className = className;
+            this.text = text;
+            this.contentDesc = contentDesc;
+            this.box = box;
+        }
+
+        private boolean isCancel() {
+            return hasLabel("Cancel");
+        }
+
+        private boolean hasLabel(String action) {
+            return action.equals(text) || action.equals(contentDesc);
+        }
+
+        private boolean isUnlabeled() {
+            return (text == null || text.isBlank()) && (contentDesc == null || contentDesc.isBlank());
+        }
+
+        private String label() {
+            if (text != null && !text.isBlank()) {
+                return text;
+            }
+            return contentDesc == null ? "" : contentDesc;
         }
     }
 

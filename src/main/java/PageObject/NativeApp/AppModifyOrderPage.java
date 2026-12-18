@@ -14,6 +14,7 @@ import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.FindBy;
 import org.openqa.selenium.support.PageFactory;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import utils.BaseTest;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -269,6 +270,10 @@ public class AppModifyOrderPage {
         if (getHeaderText().isEmpty()) {
             throw new TimeoutException("Modify Order header was not visible");
         }
+        if (isEgm()) {
+            turnEgmTakeProfitStopLoss(true);
+            return;
+        }
         if (revealTargetProfitLabel() == null) {
             throw new TimeoutException(
                     "Take Profit and Stop Loss switch was not visible on the modify order page. Labels: "
@@ -282,6 +287,10 @@ public class AppModifyOrderPage {
         if (getHeaderText().isEmpty()) {
             throw new TimeoutException("Modify Order header was not visible");
         }
+        if (isEgm()) {
+            turnEgmTakeProfitStopLoss(false);
+            return;
+        }
         if (revealTargetProfitLabel() == null) {
             throw new TimeoutException(
                     "Take Profit and Stop Loss switch was not visible on the modify order page. Labels: "
@@ -292,6 +301,9 @@ public class AppModifyOrderPage {
 
     public boolean isTakeProfitStopLossOn() {
         requireAndroid("Take Profit and Stop Loss on the modify order page is implemented for Android only");
+        if (isEgm()) {
+            return isEgmTakeProfitStopLossOn();
+        }
         WebElement toggle = shownTargetProfitSwitch();
         if (toggle == null) {
             revealTargetProfitLabel();
@@ -330,6 +342,238 @@ public class AppModifyOrderPage {
                     WebElement current = shownTargetProfitSwitch();
                     return current != null && isSwitchChecked(current) == desiredOn;
                 });
+    }
+
+    private boolean isEgm() {
+        return "EGM".equalsIgnoreCase(BaseTest.productEntity);
+    }
+
+    // EGM keeps "Take Profit & Stop Loss" on the row content-desc and has no Switch widget.
+    // Tap the right side of that row, then treat a dedicated Stop Loss field as the on state.
+    private void turnEgmTakeProfitStopLoss(boolean desiredOn) {
+        if (revealEgmToggleLabel() == null) {
+            throw new TimeoutException(
+                    "Take Profit and Stop Loss switch was not visible on the modify order page. Labels: "
+                            + profitLossLabelSample());
+        }
+        boolean alreadyOn;
+        try {
+            alreadyOn = readEgmStopLossFieldShown(4);
+        } catch (TimeoutException e) {
+            throw new TimeoutException(
+                    "Take Profit and Stop Loss state was not readable on the EGM modify order page. Labels: "
+                            + profitLossLabelSample(),
+                    e);
+        }
+        if (alreadyOn == desiredOn) {
+            return;
+        }
+        tapEgmToggleRow();
+        try {
+            waitUntilEgmStopLossField(desiredOn, 8);
+        } catch (TimeoutException e) {
+            if (desiredOn) {
+                abs.swipeUp(driver);
+                try {
+                    waitUntilEgmStopLossField(true, 4);
+                    return;
+                } catch (TimeoutException ignored) {
+                    // The field stayed hidden after the one reveal swipe.
+                }
+            }
+            throw new TimeoutException(
+                    "Take Profit and Stop Loss did not turn " + (desiredOn ? "on" : "off")
+                            + " on the EGM modify order page. Labels: " + profitLossLabelSample(),
+                    e);
+        }
+    }
+
+    // Read the field that is already on screen. Do not scroll here: a swipe can move the field away.
+    private boolean isEgmTakeProfitStopLossOn() {
+        try {
+            return readEgmStopLossFieldShown(4);
+        } catch (TimeoutException e) {
+            throw new TimeoutException(
+                    "Take Profit and Stop Loss state was not readable on the EGM modify order page. Labels: "
+                            + profitLossLabelSample(),
+                    e);
+        }
+    }
+
+    // Wait for one completed scan. A stale scan stays null and must not be treated as off.
+    private boolean readEgmStopLossFieldShown(int seconds) {
+        String state = new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                .until(d -> {
+                    Boolean shown = egmStopLossFieldShown();
+                    if (shown == null) {
+                        return null;
+                    }
+                    return shown ? "on" : "off";
+                });
+        return "on".equals(state);
+    }
+
+    private void waitUntilEgmStopLossField(boolean desiredOn, int seconds) {
+        new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                .until(d -> {
+                    Boolean shown = egmStopLossFieldShown();
+                    if (shown == null) {
+                        return null;
+                    }
+                    return shown == desiredOn ? Boolean.TRUE : null;
+                });
+    }
+
+    private void tapEgmToggleRow() {
+        WebElement label = egmToggleLabel();
+        Point center = label == null ? null : shownCenter(label);
+        if (center == null) {
+            throw new TimeoutException("Take Profit and Stop Loss switch was not visible on the modify order page");
+        }
+        int tapX = (int) (driver.manage().window().getSize().getWidth() * 0.87);
+        abs.tapAt(tapX, center.getY());
+    }
+
+    private WebElement revealEgmToggleLabel() {
+        for (int swipe = 0; swipe < 6; swipe++) {
+            WebElement label = egmToggleLabel();
+            if (label != null) {
+                return label;
+            }
+            abs.swipeUp(driver);
+        }
+        return egmToggleLabel();
+    }
+
+    // Prefer the smallest combined row so a wrapping parent does not receive the tap.
+    private WebElement egmToggleLabel() {
+        WebElement best = null;
+        int bestArea = Integer.MAX_VALUE;
+        try {
+            for (WebElement element : driver.findElements(PROFIT_OR_LOSS_LABEL)) {
+                String text = visibleText(element);
+                if (!isToggleLabel(text) || shownCenter(element) == null) {
+                    continue;
+                }
+                int[] box = elementBox(element);
+                if (box == null) {
+                    continue;
+                }
+                int area = Math.max(1, box[2] - box[0]) * Math.max(1, box[3] - box[1]);
+                String lower = text.toLowerCase(Locale.ROOT);
+                boolean combined = lower.contains("stop loss")
+                        && (lower.contains("take profit") || lower.contains("target profit"));
+                if (combined && area < bestArea) {
+                    bestArea = area;
+                    best = element;
+                } else if (best == null) {
+                    best = element;
+                }
+            }
+        } catch (StaleElementReferenceException e) {
+            return null;
+        }
+        return best;
+    }
+
+    // null means the hierarchy went stale and the caller must retry. false is a completed scan.
+    private Boolean egmStopLossFieldShown() {
+        try {
+            for (WebElement element : driver.findElements(PROFIT_OR_LOSS_LABEL)) {
+                try {
+                    if (isShownDedicatedStopLossField(element)) {
+                        return Boolean.TRUE;
+                    }
+                } catch (StaleElementReferenceException e) {
+                    return null;
+                }
+            }
+        } catch (StaleElementReferenceException e) {
+            return null;
+        }
+        return Boolean.FALSE;
+    }
+
+    // EGM may keep the field name on content-desc while text is the price.
+    // The constraint marker may sit on that node or on another node in the same row.
+    private boolean isShownDedicatedStopLossField(WebElement element) {
+        if (shownCenter(element) == null) {
+            return false;
+        }
+        String text = nodeText(element);
+        String description = nodeContentDesc(element);
+        if (!isDedicatedStopLossName(text) && !isDedicatedStopLossName(description)) {
+            return false;
+        }
+        String combined = text + " " + description + " " + nearbyRowText(element);
+        return hasConstraintMarker(combined);
+    }
+
+    private boolean isDedicatedStopLossName(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (!lower.contains("stop loss")) {
+            return false;
+        }
+        if (lower.contains("take profit") || lower.contains("target profit")
+                || text.contains("&") || lower.contains(" and ") || text.contains("/")) {
+            return false;
+        }
+        return true;
+    }
+
+    private boolean hasConstraintMarker(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        return text.contains("(")
+                || text.contains("≤")
+                || text.contains("≥")
+                || lower.contains("<=")
+                || lower.contains(">=");
+    }
+
+    private String nearbyRowText(WebElement label) {
+        int[] labelBox = elementBox(label);
+        if (labelBox == null) {
+            return "";
+        }
+        int labelCenterY = (labelBox[1] + labelBox[3]) / 2;
+        int tolerance = Math.max(labelBox[3] - labelBox[1], 72);
+        StringBuilder extra = new StringBuilder();
+        for (WebElement element : driver.findElements(
+                By.xpath("//android.widget.TextView | //android.widget.EditText"))) {
+            int[] box = elementBox(element);
+            if (box == null) {
+                continue;
+            }
+            int centerY = (box[1] + box[3]) / 2;
+            if (Math.abs(centerY - labelCenterY) > tolerance) {
+                continue;
+            }
+            extra.append(' ').append(nodeText(element));
+            extra.append(' ').append(nodeContentDesc(element));
+        }
+        return extra.toString();
+    }
+
+    private String nodeText(WebElement element) {
+        String text = element.getAttribute("text");
+        if (text == null || text.isBlank() || "null".equalsIgnoreCase(text)) {
+            text = element.getText();
+        }
+        return text == null ? "" : text.replace('\n', ' ').trim();
+    }
+
+    private String nodeContentDesc(WebElement element) {
+        String text = element.getAttribute("content-desc");
+        if (text == null || "null".equalsIgnoreCase(text)) {
+            return "";
+        }
+        return text.replace('\n', ' ').trim();
     }
 
     private WebElement revealTargetProfitLabel() {

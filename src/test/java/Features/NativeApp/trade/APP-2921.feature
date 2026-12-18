@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
     Scenario: User sees an error message on edit position when the take profit price of buy order is smaller than current price plus BS point
       Given the user launch the app
       And the user logs in on the App login page

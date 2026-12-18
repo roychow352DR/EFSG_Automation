@@ -70,7 +70,7 @@ public class AppPendingOrderDetailsPage {
         String uiLabel = getPageElement.mapUiLabel(label);
         String rawValue = getPageElement.readLabelValueFast(uiLabel);
         if (rawValue == null || rawValue.isBlank()) {
-            rawValue = adjacentTextValue(label);
+            rawValue = adjacentTextValue(uiLabel);
         }
         if ((rawValue == null || rawValue.isBlank()) && "Product Name".equalsIgnoreCase(label)) {
             rawValue = adjacentTextValue("Product");

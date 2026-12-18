@@ -143,10 +143,16 @@ public class AppSettingPage {
 
     private boolean isTradeConfirmationEnabled() {
         WebElement toggle = tradeConfirmationToggle();
-        if (toggle != null) {
+        if (toggle != null && isNativeSwitch(toggle)) {
             Boolean checked = checkedState(toggle);
             if (checked != null) {
                 return checked;
+            }
+        } else if (toggle != null) {
+            Boolean thumb = customSwitchEnabled(toggle);
+            if (thumb != null) {
+                System.out.println("Read Trade Confirmation from switch thumb: " + (thumb ? "on" : "off"));
+                return thumb;
             }
         }
         WebElement label = firstVisible(TRADE_CONFIRMATION_LABEL);
@@ -184,15 +190,29 @@ public class AppSettingPage {
         if (labelBounds == null) {
             return null;
         }
+        List<WebElement> switches = driver.findElements(By.className("android.widget.Switch"));
+        WebElement nativeToggle = nearestToggle(labelBounds, toggleCandidates(), false);
+        if (nativeToggle != null || !switches.isEmpty()) {
+            return nativeToggle;
+        }
+        // EGM has no Switch. The control is the clickable group on the right of the label.
+        return nearestToggle(labelBounds, driver.findElements(By.xpath("//*[@clickable='true']")), true);
+    }
+
+    private WebElement nearestToggle(int[] labelBounds, List<WebElement> candidates, boolean customSwitch) {
         WebElement best = null;
         int bestScore = Integer.MAX_VALUE;
-        for (WebElement candidate : toggleCandidates()) {
+        for (WebElement candidate : candidates) {
             int[] bounds = parseBounds(elementAttribute(candidate, "bounds"));
             if (bounds == null || !overlapsVertically(labelBounds, bounds)) {
                 continue;
             }
+            int width = bounds[2] - bounds[0];
+            if (customSwitch && (bounds[0] < labelBounds[2] - 12 || width < 48 || width > 360)) {
+                continue;
+            }
             int centerX = (bounds[0] + bounds[2]) / 2;
-            if (centerX < labelBounds[0]) {
+            if (!customSwitch && centerX < labelBounds[0]) {
                 continue;
             }
             int score = Math.abs(centerX - labelBounds[2]);
@@ -204,6 +224,55 @@ public class AppSettingPage {
         return best;
     }
 
+    private boolean isNativeSwitch(WebElement element) {
+        String className = elementAttribute(element, "className");
+        if (className == null) {
+            className = elementAttribute(element, "class");
+        }
+        if (className != null && className.contains("Switch")) {
+            return true;
+        }
+        return "true".equalsIgnoreCase(elementAttribute(element, "checkable"));
+    }
+
+    // EGM keeps checked=false. The knob sits on the right of the track when the switch is on.
+    private Boolean customSwitchEnabled(WebElement track) {
+        int[] trackBounds = parseBounds(elementAttribute(track, "bounds"));
+        if (trackBounds == null) {
+            return null;
+        }
+        int trackWidth = trackBounds[2] - trackBounds[0];
+        int[] thumb = null;
+        int thumbWidth = Integer.MAX_VALUE;
+        for (WebElement node : driver.findElements(By.className("android.view.ViewGroup"))) {
+            int[] bounds = parseBounds(elementAttribute(node, "bounds"));
+            if (bounds == null || !knobInsideTrack(bounds, trackBounds)) {
+                continue;
+            }
+            int width = bounds[2] - bounds[0];
+            if (width < trackWidth / 5 || width >= trackWidth - 8) {
+                continue;
+            }
+            if (width < thumbWidth) {
+                thumbWidth = width;
+                thumb = bounds;
+            }
+        }
+        if (thumb == null) {
+            return null;
+        }
+        int thumbCenter = (thumb[0] + thumb[2]) / 2;
+        int trackCenter = (trackBounds[0] + trackBounds[2]) / 2;
+        return thumbCenter >= trackCenter;
+    }
+
+    private boolean knobInsideTrack(int[] knob, int[] track) {
+        return knob[0] >= track[0] - 2
+                && knob[1] >= track[1] - 2
+                && knob[2] <= track[2] + 2
+                && knob[3] <= track[3] + 2;
+    }
+
     private List<WebElement> toggleCandidates() {
         List<WebElement> candidates = driver.findElements(By.className("android.widget.Switch"));
         if (candidates.isEmpty()) {
@@ -213,16 +282,19 @@ public class AppSettingPage {
     }
 
     private void confirmDisableIfPrompted() {
-        for (String label : List.of("Confirm", "OK", "Yes")) {
-            By locator = By.xpath("//*[@text='" + label + "']");
-            try {
-                abs.tapBottomMost(locator, 6);
-                System.out.println("Confirmed Trade Confirmation disable with [" + label + "]");
-                return;
-            } catch (TimeoutException ignored) {
-            }
+        // EGM names the quick-trade CTA Enable. Other entities use Confirm, OK, or Yes.
+        By locator = By.xpath(
+                "//*[@text='Enable' or @content-desc='Enable'"
+                        + " or @text='Confirm' or @content-desc='Confirm'"
+                        + " or @text='OK' or @content-desc='OK'"
+                        + " or @text='Yes' or @content-desc='Yes']"
+        );
+        try {
+            abs.tapBottomMost(locator, 6);
+            System.out.println("Confirmed Trade Confirmation disable");
+        } catch (TimeoutException ignored) {
+            System.out.println("No confirmation dialog after disabling Trade Confirmation");
         }
-        System.out.println("No confirmation dialog after disabling Trade Confirmation");
     }
 
     private Boolean checkedState(WebElement element) {
