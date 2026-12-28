@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
     Scenario: The status of the open position is displayed as open on the position details page
       Given the user launch the app
       And the user logs in on the App login page

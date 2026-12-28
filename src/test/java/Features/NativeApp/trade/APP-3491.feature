@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest @EGM
     Scenario: User sees the product code is displayed on the portfolio history list
       Given the user launch the app
       And the user logs in on the App login page

@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
     Scenario: Back to modify pending order page after the confirmation dialogue is closed
       Given the user launch the app
       And the user logs in on the App login page

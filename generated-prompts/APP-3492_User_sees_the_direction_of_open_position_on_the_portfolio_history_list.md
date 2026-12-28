@@ -16,16 +16,17 @@ User sees the direction of open position on the portfolio history list
 
 ## Tags
 
-`@App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @AppTest @Test`
+`@App @Smoke @Regression @Trade @EBL_MT5 @XPro @AppTest @Test @EGM`
 
-Effective entity tags: `@EBL_MT5` and `@EIEHK`. `@XPro` is an unresolved declaration with no Android package mapping. The scenario has `@Test`. The scoped command still selects it with `@App`.
+Effective entity tags: `@EBL_MT5` and `@EGM`. `@XPro` is an unresolved declaration with no Android package mapping. The scenario has `@Test`. The scoped command still selects it with `@Test`.
 
 ## Environment
 
 - product=app
 - env=bauuat
 - platform=ANDROID
-- symbol=XAUUSD
+- EBL_MT5 symbol=XAUUSD
+- EGM symbol=XAGUSD
 
 Use the entity credentials already loaded by `the user logs in on the App login page`. Do not copy passwords into this prompt or other generated artifacts.
 
@@ -42,7 +43,20 @@ Use the entity credentials already loaded by `the user logs in on the App login 
 
 ## Expected Assertions
 
-Direction is checked on the latest Open row for this product code and captured volume when no Close row is at or after that Open timestamp. The expected direction is the order direction, BUY. After that check passes, the step selects the Open Positions tab and closes the open position through the existing portfolio close path.
+Direction is checked on the latest matching history record for this product code and captured volume. When that latest record is Open, the expected direction is the order direction, BUY. Direction compare ignores case, so `Buy` matches `BUY`. After that check passes, the step selects the Open Positions tab and closes the open position through the existing portfolio close path.
+
+- EBL_MT5: latest Open row, unless a Close row is at or after that Open timestamp.
+- EGM: this scenario has not closed the position, so `closeConfirmationTime` is blank and Direction is an open-position check. The latest fully readable matching card must be Open, and direction must match the order direction. That Open card must show a readable Open fill under the Lots-line Open header. History fill is not required to equal captured confirmation `Target`, because that Target can tick after `getExecutedPrice()`. The Open card timestamp must not be earlier than captured `openConfirmationTime`. A leftover Open or Close card from an earlier trade must not pass. If `openConfirmationTime` is missing, or the Open fill is clipped or unreadable, the assertion fails and keeps waiting. A leftover Close card as the latest readable card fails and keeps waiting. The Open card must show the product code, Open, same-line Buy or Sell, same-line today's timestamp, and the lot value under Lots. A missing product code, direction, volume, date, or fill price is a failed assertion. A same-symbol card above the list top is treated as not fully readable. After a BUY open, Direction is Open + Buy.
+
+## Device evidence
+
+Android run from the failed EGM case:
+
+- Entity `EGM`, symbol `XAGUSD`, platform Android.
+- Prior steps passed: launch, login, Markets, create BUY, Portfolio, History tab.
+- Failed assertion: `Direction was not shown on the portfolio history record for XAGUSD. Latest portfolio history Open row was not visible for XAGUSD`.
+- History cards showed Silver / XAGUSD / Open / Buy / timestamp on the same line / Lots with the volume underneath, partly covered by the center footer button.
+- Root cause from source inspection: `latestHistoryShowsDirection()` branched only EIEHK versus EBL. EGM fell through to `eblSymbolFact()`, which expects volume to the right of Open and the timestamp below Open.
 
 ## Entity coverage
 
@@ -54,13 +68,13 @@ Direction is checked on the latest Open row for this product code and captured v
 - Evidence: source inspection of the EBL history row geometry. No new device inspection in this change.
 - Runtime result: not run.
 
-### EIEHK
+### EGM
 
-- Target: env `bauuat` or `mt5uat`, platform `ANDROID`, package `com.efsg.eiehktrading.android`, artifact `com.efsg.eietrading.android_0.0.220-20261007.apk.zip`. Installed build was not verified in this change.
-- UI path: the latest card whose identifier is the product code and which has today's Open line. Direction is read from the symbol line, or from BUY/SELL text or content description elsewhere on that card. Without a later Close, the expected direction is the order direction. After the check, the same step selects Open Positions and closes the position.
+- Target: env `bauuat` or `mt5uat`, platform `ANDROID`, package `com.emperorgm.egmtrading.android`, artifact `src/main/resources/egm.apk.zip`. Installed build was not re-verified in this change.
+- UI path: `AppPortfolioPage.historyTransactionItemDisplayed("Direction")` through `latestEgmDirection`. The matcher reuses EGM History card grouping: product code, Open/Close, same-line Buy/Sell, same-line today timestamp, and lot value under Lots. Because this scenario has not closed yet, Direction requires the latest fully readable matching card to be Open, to show the order direction, and to show a readable Open fill under the Lots-line Open header. The action chip Open is not the fill price. The Open timestamp must belong to this trade: it must not be earlier than `openConfirmationTime` captured in `getExecutedPrice()`. History fill is not compared to the captured confirmation Target. A leftover Close card or a leftover Open card from an earlier trade cannot pass. A same-symbol card above the list top is treated as not fully readable. If the lot value or fill price is covered by the footer, the Direction wait reuses bounded `scrollPortfolioListUp()` and re-reads after the scroll. After a successful Direction check, the existing step still selects Open Positions and closes the open position.
 - Status: implemented for Android. iOS is not implemented.
-- Evidence: source inspection. No new device inspection in this change.
-- Runtime result: not run.
+- Evidence: later EGM Android rerun found the Open Buy card for XAGUSD at `2026-12-28 14:36:57` with Open fill `42.031`, while captured confirmation Target was `42.023`. Confirmation frames showed Target ticking (`42.033`, then `42.031`). Source inspection of the existing EGM History card matcher. No new device inspection in this change.
+- Runtime result: previous EGM rerun failed on fill-price equality. This change is not run.
 
 ### Unresolved
 
@@ -71,11 +85,11 @@ Direction is checked on the latest Open row for this product code and captured v
 ```bash
 mvn test -PAppTests -Dproduct=app -Denv=bauuat -Dentity=EBL_MT5 -Dplatform=ANDROID -Dsymbol=XAUUSD \
   -Dcucumber.features=src/test/java/Features/NativeApp/trade/APP-3492.feature \
-  -Dcucumber.filter.tags="@App"
+  -Dcucumber.filter.tags="@Test"
 ```
 
 ```bash
-mvn test -PAppTests -Dproduct=app -Denv=bauuat -Dentity=EIEHK -Dplatform=ANDROID -Dsymbol=XAUUSD \
+mvn test -PAppTests -Dproduct=app -Denv=bauuat -Dentity=EGM -Dplatform=ANDROID -Dsymbol=XAGUSD \
   -Dcucumber.features=src/test/java/Features/NativeApp/trade/APP-3492.feature \
-  -Dcucumber.filter.tags="@App"
+  -Dcucumber.filter.tags="@Test"
 ```

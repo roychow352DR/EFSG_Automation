@@ -30,6 +30,8 @@ public class AppMarketsPage {
             "//*[@text='Lot Size' or @content-desc='Lot Size'"
                     + " or @text='Buy at' or @content-desc='Buy at'"
                     + " or @text='Sell at' or @content-desc='Sell at']");
+    // Watchlist/Product identify the Markets list. A symbol such as XAUUSD can also appear on Portfolio.
+    private static final By MARKETS_LIST_CHROME = By.xpath("//*[@text='Watchlist' or @text='Product']");
 
     private final AppiumDriver driver;
     private final MobileAbstractComponents abs;
@@ -103,17 +105,34 @@ public class AppMarketsPage {
 
     private boolean isMarketsListVisible(int seconds) {
         try {
-            new WebDriverWait(driver, Duration.ofSeconds(seconds)).until(d ->
-                    !d.findElements(By.xpath(
-                            "//*[@text='Watchlist' or @text='Product' or @text='XAUUSD']"
-                    )).isEmpty());
+            new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isMarketsListDisplayedNow());
             return true;
         } catch (TimeoutException e) {
             return false;
         }
     }
 
+    private boolean isMarketsListDisplayedNow() {
+        Dimension window;
+        try {
+            window = driver.manage().window().getSize();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        for (WebElement element : driver.findElements(MARKETS_LIST_CHROME)) {
+            if (isInsideWindow(element, window)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void scrollDownUntilSymbolDisplayed(String symbol) {
+        if (!isMarketsListDisplayedNow()) {
+            throw new TimeoutException("Markets list was not visible before scrolling for symbol: " + symbol);
+        }
         By exactSymbol = By.xpath("//android.widget.TextView[@text=\"" + symbol + "\"]");
         if (waitUntilSymbolDisplayed(exactSymbol, 2)) {
             return;

@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro
+  @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @XPro @EGM
   Scenario: The direction of buy limit pending order is displayed correctly on the portfolio pending orders tab
     Given the user launch the app
     And the user logs in on the App login page

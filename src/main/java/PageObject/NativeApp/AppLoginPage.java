@@ -18,6 +18,8 @@ import utils.BaseTest;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class AppLoginPage {
     private final AppiumDriver driver;
@@ -38,6 +40,7 @@ public class AppLoginPage {
     private static final By ME_TAB = By.xpath("//*[@text='Me']");
     private static final By LOGOUT = By.xpath("//*[@text='Logout' or @text='Log Out' or @text='Log out']");
     private static final By CONFIRM = By.xpath("//*[@text='Confirm' or @text='OK' or @text='Yes']");
+    private static final Pattern ANDROID_BOUNDS = Pattern.compile("\\[(-?\\d+),(-?\\d+)]\\[(-?\\d+),(-?\\d+)]");
 
     public AppLoginPage(AppiumDriver driver) {
         this.driver = driver;
@@ -76,6 +79,66 @@ public class AppLoginPage {
         openLoginPage();
         fillCredential(username, password);
         clickLogin();
+        waitUntilLoggedIn();
+    }
+
+    private void waitUntilLoggedIn() {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(45))
+                    .until(d -> loggedInLandingVisible());
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Logged-in landing page was not visible after login", e);
+        }
+    }
+
+    private boolean loggedInLandingVisible() {
+        if (isLoginFormVisibleNow()) {
+            return false;
+        }
+        // EGM lands on Markets after login. Footer Markets alone is also present on Portfolio.
+        if ("EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+            return displayedLabel("Watchlist") || displayedLabel("Product");
+        }
+        return abs.isAndroidHomeChromeVisible();
+    }
+
+    private boolean displayedLabel(String label) {
+        Dimension window;
+        try {
+            window = driver.manage().window().getSize();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        for (WebElement element : driver.findElements(By.xpath("//*[@text='" + label + "']"))) {
+            try {
+                String bounds = element.getAttribute("bounds");
+                if (bounds == null || bounds.isBlank() || "null".equalsIgnoreCase(bounds)) {
+                    if (element.isDisplayed()) {
+                        return true;
+                    }
+                    continue;
+                }
+                Matcher matcher = ANDROID_BOUNDS.matcher(bounds);
+                if (!matcher.find()) {
+                    continue;
+                }
+                int left = Integer.parseInt(matcher.group(1));
+                int top = Integer.parseInt(matcher.group(2));
+                int right = Integer.parseInt(matcher.group(3));
+                int bottom = Integer.parseInt(matcher.group(4));
+                if (right <= left || bottom <= top) {
+                    continue;
+                }
+                int centerX = (left + right) / 2;
+                int centerY = (top + bottom) / 2;
+                if (centerX >= 0 && centerX < window.getWidth()
+                        && centerY >= 0 && centerY < window.getHeight()) {
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return false;
     }
 
     private void openLoginPage() {

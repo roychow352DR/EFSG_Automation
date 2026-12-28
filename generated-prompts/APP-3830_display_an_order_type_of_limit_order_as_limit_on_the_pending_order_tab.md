@@ -16,16 +16,17 @@ Display an order type of buy limit order as limit on the portfolio pending order
 
 ## Tags
 
-`@App @Smoke @Regression @Trade @EBL_MT5 @AppTest @Test`
+`@App @Smoke @Regression @Trade @EBL_MT5 @AppTest @Test @EGM`
 
-Effective entity tag: `@EBL_MT5` only. iOS is out of scope.
+Effective entity tags: `@EBL_MT5` and `@EGM`. iOS is out of scope.
 
 ## Environment
 
 - product=app
 - env=bauuat
 - platform=ANDROID
-- symbol=XAUUSD
+- EBL_MT5 symbol=XAUUSD
+- EGM symbol=XAGUSD
 
 Login uses the existing `the user logs in on the App login page` step. Do not copy credentials into this prompt or other generated artifacts.
 
@@ -42,9 +43,10 @@ Login uses the existing `the user logs in on the App login page` step. Do not co
 
 ## Expected Assertions
 
-`AppPortfolioPage.createdPendingOrderTypeDisplayed("Limit")` finds the created pending card on the portfolio Pending Orders tab. The card must show the step text `Limit`, `AppTradeView.selectedDirection`, `AppMarketsPage.tradeSymbol`, and `AppInstrumentDetailsPage.stopOrderPrice`.
+`AppPortfolioPage.createdPendingOrderTypeDisplayed("Limit")` finds the created pending card on the portfolio Pending Orders tab. The expected type, symbol, direction, and price must be present before a match. A missing or blank value fails. `Limit` must be the card's own text. `Buy Limit` does not satisfy it. The price comparison ignores thousands separators and trailing-zero differences.
 
-The expected type, symbol, direction, and price must be present before a match. A missing or blank value fails. `Limit` must be the card's own text. `Buy Limit` does not satisfy it. The price comparison ignores thousands separators and trailing-zero differences.
+- EBL_MT5: the card must show `Limit`, `AppTradeView.selectedDirection`, `AppMarketsPage.tradeSymbol`, and `AppInstrumentDetailsPage.stopOrderPrice`.
+- EGM: the card is identified by `AppMarketsPage.tradeSymbol`, the captured direction and today's timestamp on the same line as the order-type chip, the captured volume under `Lots`, and `AppInstrumentDetailsPage.stopOrderPrice` under `Target`. The timestamp must not be earlier than `openConfirmationTime`. A missing volume or confirmation time fails. Every field must be fully readable between the list top and the center footer button. The observed order-type chip on that card must equal `Limit`.
 
 After the assertion passes, `cancelCreatedPendingOrder` cancels that same card. This scenario does not open a filter. A blank stored filter means the list is unfiltered. A stored filter that is neither `All` nor the traded symbol still fails before a tap.
 
@@ -54,14 +56,29 @@ After the assertion passes, `cancelCreatedPendingOrder` cancels that same card. 
 
 - Target: env `bauuat`, platform `ANDROID`, package `com.emperorfs.ebltrading.android`, artifact `com.emperorfs.ebltrading.android_uat-0.0.303-0909.apk.zip`.
 - Device evidence: emulator-5554, density 480, display 1280x2856, package in the foreground. Portfolio Pending Orders tab text is `Pending\nOrders`. One card showed `Gold`, `XAUUSD`, type `Limit` at about `[581,1530][877,1581]`, `BUY`, volume `0.50`, price `3966.55`, and timestamp `2026-10-26 10:10:39`. The type node is `android.widget.TextView` with no resource-id. The close icon is the leftmost icon on the right of the card.
-- UI path: `AppPortfolioPage.createdPendingOrderTypeDisplayed` and `AppPortfolioPage.cancelCreatedPendingOrder`.
+- UI path: `AppPortfolioPage.createdPendingOrderTypeDisplayed` through `topmostCreatedPendingOrder`, and `cancelCreatedPendingOrder` through `leftmostCancelIcon`.
 - Status: implemented for Android.
 - Runtime result: not run.
 
-## Scoped command
+### EGM
+
+- Target: env `bauuat` or `mt5uat`, platform `ANDROID`, package `com.emperorgm.egmtrading.android`, artifact `src/main/resources/egm.apk.zip`.
+- Evidence: failed EGM Android recording on emulator-5554. The card showed `XAGUSD`, `Buy`, `Limit`, `2026-12-28 17:36:52`, Lots `0.50`, Target `16.741`. The `Lots` and `Target` values were partly covered by the footer, and the `Cancel` button was below the visible area. The assertion passed. Cleanup then failed in `cancelCreatedPendingOrder` with `Created pending order row was not visible` after a single re-read of the card.
+- UI path: `createdPendingOrderTypeDisplayed` through `waitForEgmCreatedPendingOrderType`. It reads one page-source snapshot and reuses the EGM History scrolling approach, with at most four scrolls in a 25-second wait. `cancelCreatedPendingOrder` delegates to `cancelEgmCreatedPendingOrder`, which locates the same card and taps its labeled `Cancel` button.
+- Status: implemented for Android.
+- Limitation: `openConfirmationTime` is captured only when the order confirmation overlay is shown. The existing EGM cancel confirmation check was left unchanged.
+- Runtime result: previous EGM run failed. This change is not run.
+
+## Scoped commands
 
 ```bash
 mvn test -PAppTests -Dproduct=app -Denv=bauuat -Dentity=EBL_MT5 -Dplatform=ANDROID -Dsymbol=XAUUSD \
+  -Dcucumber.features=src/test/java/Features/NativeApp/trade/APP-3830.feature \
+  -Dcucumber.filter.tags="@Test"
+```
+
+```bash
+mvn test -PAppTests -Dproduct=app -Denv=bauuat -Dentity=EGM -Dplatform=ANDROID -Dsymbol=XAGUSD \
   -Dcucumber.features=src/test/java/Features/NativeApp/trade/APP-3830.feature \
   -Dcucumber.filter.tags="@Test"
 ```

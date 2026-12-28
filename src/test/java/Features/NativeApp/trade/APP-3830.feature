@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-  @App @Smoke @Regression @Trade @EBL_MT5 @AppTest
+  @App @Smoke @Regression @Trade @EBL_MT5 @AppTest @EGM
   Scenario: Display an order type of buy limit order as limit on the portfolio pending order tab
     Given the user launch the app
     And the user logs in on the App login page

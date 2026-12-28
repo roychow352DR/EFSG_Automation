@@ -246,6 +246,12 @@ public class GetPageElement {
                     return "Expiration";
                 }
                 return label;
+            case "Product":
+                // EGM labels the symbol Product Code on confirmation and pending-order details.
+                if ("EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+                    return "Product Code";
+                }
+                return label;
             default:
                 return label;
         }
@@ -317,6 +323,7 @@ public class GetPageElement {
 
         Set<String> labels = new HashSet<>(Arrays.asList(
                 "Product",
+                "Product Code",
                 "Product Name",
                 "Account",
                 "Status",
@@ -434,7 +441,7 @@ public class GetPageElement {
         if ("Status".equals(uiLabel)) {
             return value.matches("(?i)Open|Pending|Filled|Cancelled|Canceled|Partial.*");
         }
-        if ("Product".equals(uiLabel) || "Product Name".equals(uiLabel)) {
+        if ("Product".equals(uiLabel) || "Product Code".equals(uiLabel) || "Product Name".equals(uiLabel)) {
             return isProductNameValue(value);
         }
         return true;
@@ -443,7 +450,9 @@ public class GetPageElement {
     private boolean isProductNameValue(String value) {
         String text = value.trim().replace('\n', ' ');
         if (text.equalsIgnoreCase("Name") || text.equalsIgnoreCase("Product")
-                || text.equalsIgnoreCase("Product Name")) {
+                || text.equalsIgnoreCase("Product Code")
+                || text.equalsIgnoreCase("Product Name")
+                || text.equalsIgnoreCase("Code")) {
             return false;
         }
         if (text.matches("(?i).*(limit\\s*/\\s*stop|buy limit|sell limit|buy stop|sell stop|market order).*")) {
@@ -1491,6 +1500,7 @@ public class GetPageElement {
 
         List<String> labels = Arrays.asList(
                 "Product",
+                "Product Code",
                 "Product Name",
                 "Account",
                 "Status",
@@ -1735,7 +1745,7 @@ public class GetPageElement {
         }
         remaining = remaining.replace(uiLabel, " ");
         for (String label : Arrays.asList(
-                "Product", "Product Name", "Account", "Status", "Action", "Direction", "Volume", "Price",
+                "Product Code", "Product", "Product Name", "Account", "Status", "Action", "Direction", "Volume", "Price",
                 "Contract Value", "Open Price", "Close Price", "Current Price", "Initial Margin",
                 "Floating P/L", "Take Profit Price", "Stop Loss Price", "Interest",
                 "Open Position Time", "Order Time", "Position ID"

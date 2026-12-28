@@ -7,6 +7,7 @@ import org.openqa.selenium.By;
 import org.openqa.selenium.Dimension;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.support.PageFactory;
+import utils.BaseTest;
 
 import java.util.List;
 
@@ -45,13 +46,7 @@ public class AppFooter {
     }
 
     private By positionalFooterLocator(String buttonName) {
-        int index = switch (buttonName) {
-            case "Home" -> 1;
-            case "Markets" -> 2;
-            case "Portfolio" -> 3;
-            case "Me" -> 4;
-            default -> 0;
-        };
+        int index = footerSlot(buttonName);
         return By.xpath(
                 "//android.widget.FrameLayout[@resource-id=\"android:id/content\"]"
                         + "//android.view.ViewGroup[2]/android.view.View/android.view.View[" + index + "]/android.view.ViewGroup"
@@ -59,19 +54,39 @@ public class AppFooter {
     }
 
     private void tapFooterByIndex(String buttonName) {
-        int index = switch (buttonName) {
+        int index = footerSlot(buttonName);
+        if (index == 0) {
+            throw new TimeoutException("Footer button was not visible: " + buttonName);
+        }
+        Dimension window = driver.manage().window().getSize();
+        // EGM uses five footer slots: Markets, Portfolio, center action, Discover, Me.
+        // Other entities keep the four-slot Home / Markets / Portfolio / Me layout.
+        int slotCount = isEgm() ? 5 : 4;
+        int x = window.getWidth() * (index * 2 - 1) / (slotCount * 2);
+        int y = (int) (window.getHeight() * 0.96);
+        abs.tapAt(x, y);
+    }
+
+    private int footerSlot(String buttonName) {
+        if (isEgm()) {
+            return switch (buttonName) {
+                case "Markets" -> 1;
+                case "Portfolio" -> 2;
+                case "Discover" -> 4;
+                case "Me" -> 5;
+                default -> 0;
+            };
+        }
+        return switch (buttonName) {
             case "Home" -> 1;
             case "Markets" -> 2;
             case "Portfolio" -> 3;
             case "Me" -> 4;
             default -> 0;
         };
-        if (index == 0) {
-            throw new TimeoutException("Footer button was not visible: " + buttonName);
-        }
-        Dimension window = driver.manage().window().getSize();
-        int x = window.getWidth() * (index * 2 - 1) / 8;
-        int y = (int) (window.getHeight() * 0.96);
-        abs.tapAt(x, y);
+    }
+
+    private boolean isEgm() {
+        return "EGM".equalsIgnoreCase(BaseTest.productEntity);
     }
 }

@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @AppTest
+    @App @Smoke @Regression @Trade @EBL_MT5 @AppTest @EGM
     Scenario: User sees action on the position details page of close position history
       Given the user launch the app
       And the user logs in on the App login page

@@ -85,7 +85,7 @@ public class AppPendingOrderDetailsPage {
         getPageElement.clearPageSourceCache();
         try {
             getPageElement.waitAndCaptureIfNeeded(By.xpath(
-                    "//*[@text='Product Name' or @text='Product' or @text='Target Price'"
+                    "//*[@text='Product Name' or @text='Product' or @text='Product Code' or @text='Target Price'"
                             + " or @text='Cancel Order' or contains(@text,'Silver') or contains(@text,'Gold')"
                             + " or contains(@text,'Order Detail')]"), 8);
         } catch (TimeoutException e) {
@@ -117,7 +117,8 @@ public class AppPendingOrderDetailsPage {
             if (uiContains("Order Detail")) {
                 return true;
             }
-            return hasNode("Target Price") || hasNode("Product Name") || hasNode("Cancel Order");
+            return hasNode("Target Price") || hasNode("Product Name") || hasNode("Product Code")
+                    || hasNode("Cancel Order");
         } catch (StaleElementReferenceException e) {
             return false;
         }
@@ -218,8 +219,10 @@ public class AppPendingOrderDetailsPage {
             return false;
         }
         String text = value.trim().replace('\n', ' ');
-        if (text.equalsIgnoreCase("Product") || text.equalsIgnoreCase("Product Name")
-                || text.equalsIgnoreCase("Name")) {
+        if (text.equalsIgnoreCase("Product") || text.equalsIgnoreCase("Product Code")
+                || text.equalsIgnoreCase("Product Name")
+                || text.equalsIgnoreCase("Name")
+                || text.equalsIgnoreCase("Code")) {
             return false;
         }
         if (text.matches("(?i).*(limit\\s*/\\s*stop|buy limit|sell limit|buy stop|sell stop|market order).*")) {
@@ -240,6 +243,7 @@ public class AppPendingOrderDetailsPage {
         }
         String text = value.trim().replace('\n', ' ');
         return text.equalsIgnoreCase("Product")
+                || text.equalsIgnoreCase("Product Code")
                 || text.equalsIgnoreCase("Product Name")
                 || text.equalsIgnoreCase("Order Type")
                 || text.equalsIgnoreCase("Target Price")
@@ -371,14 +375,18 @@ public class AppPendingOrderDetailsPage {
         }
 
         if (label.equalsIgnoreCase("Initial Margin") || label.equalsIgnoreCase("Estimated Margin")) {
-            String[] parts = rawValue.split("USD");
-            return parts.length > 1 ? parts[1].trim().replace(",", "") : rawValue.replace(",", "");
+            // NBSP and NNBSP survive String.trim(); replace them before splitting the currency.
+            String amount = rawValue.replace('\u00A0', ' ').replace('\u202F', ' ').trim();
+            String[] parts = amount.split("USD");
+            return parts.length > 1 ? parts[1].trim().replace(",", "") : amount.replace(",", "").trim();
         }
 
         if (label.equalsIgnoreCase("Contract Value")) {
+            // Quote-currency amounts may use NBSP or NNBSP after the currency code.
+            String amount = rawValue.replace('\u00A0', ' ').replace('\u202F', ' ').trim();
             String currency = abs.getQuoteCurrency(AppMarketsPage.tradeSymbol);
-            String[] parts = rawValue.split(currency);
-            return parts.length > 1 ? parts[1].trim().replace(",", "") : rawValue.replace(",", "");
+            String[] parts = amount.split(currency);
+            return parts.length > 1 ? parts[1].trim().replace(",", "") : amount.replace(",", "").trim();
         }
 
 
