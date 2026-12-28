@@ -119,8 +119,14 @@ public class tradeSteps extends BaseTest {
     @And("the user taps button {string} on the confirmation pop up of cancel pending order")
     public void the_user_taps_button_on_the_confirmation_pop_up_of_cancel_pending_order(String buttonName) throws InterruptedException {
         Thread.sleep(500);
+        // Cancel confirmation x dismisses the dialogue. It does not submit Cancel Order, so no fill price is required.
+        if (buttonName != null
+                && (buttonName.equalsIgnoreCase("x") || buttonName.equalsIgnoreCase("Cross"))) {
+            appPoManager.getAppInstrumentDetailsPage().closeCancelPendingOrderConfirmation();
+            return;
+        }
         appPoManager.getAppInstrumentDetailsPage().getExecutedPrice();
-        appPoManager.getAppTradeView().closeDialogue();
+        appPoManager.getAppInstrumentDetailsPage().tapsButtonOnConfirm(buttonName);
     }
 
     @And("the user taps {string} cta button on the app trade view")
@@ -841,12 +847,26 @@ public class tradeSteps extends BaseTest {
 
     @And("the user taps button {string} on the confirmation pop up of edit position page")
     public void the_user_taps_button_on_the_confirmation_pop_up_of_edit_position_page(String btnName) throws InterruptedException {
+        // EGM edit confirmation has no Target row. Closing x dismisses the dialogue and does not submit Edit Position.
+        if (btnName != null
+                && (btnName.equalsIgnoreCase("x") || btnName.equalsIgnoreCase("Cross"))
+                && "EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+            appPoManager.getAppInstrumentDetailsPage().closeConfirmation();
+            return;
+        }
         appPoManager.getAppInstrumentDetailsPage().getExecutedPrice();
         appPoManager.getAppEditPositionPage().tapButtonOnDialogue(btnName);
     }
 
     @And("the user taps button {string} on the confirmation pop up of modify order page")
     public void the_user_taps_button_on_the_confirmation_pop_up_of_modify_order_page(String btnName) {
+        // EGM modify confirmation close is the header x. Closing it dismisses the dialogue and does not submit Modify Order.
+        if (btnName != null
+                && (btnName.equalsIgnoreCase("x") || btnName.equalsIgnoreCase("Cross"))
+                && "EGM".equalsIgnoreCase(BaseTest.productEntity)) {
+            appPoManager.getAppInstrumentDetailsPage().closeConfirmation();
+            return;
+        }
         appPoManager.getAppModifyOrderPage().tapButtonOnDialogue(btnName);
     }
 

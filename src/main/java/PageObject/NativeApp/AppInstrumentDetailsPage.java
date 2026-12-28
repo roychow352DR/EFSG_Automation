@@ -13,6 +13,9 @@ import org.openqa.selenium.StaleElementReferenceException;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
+import org.openqa.selenium.interactions.Pause;
+import org.openqa.selenium.interactions.PointerInput;
+import org.openqa.selenium.interactions.Sequence;
 import org.openqa.selenium.support.FindBy;
 import org.openqa.selenium.support.PageFactory;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -23,7 +26,10 @@ import utils.GetPageElement;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +50,8 @@ public class AppInstrumentDetailsPage {
     public static String lotSize;
     public static String executedPrice;
     public static String closeExecutedPrice;
+    public static LocalDateTime openConfirmationTime;
+    public static LocalDateTime closeConfirmationTime;
     public static String validity;
     public static String editPrice;
     public static String estMargin;
@@ -61,6 +69,8 @@ public class AppInstrumentDetailsPage {
         lotSize = null;
         executedPrice = null;
         closeExecutedPrice = null;
+        openConfirmationTime = null;
+        closeConfirmationTime = null;
         validity = null;
         editPrice = null;
         estMargin = null;
@@ -1549,12 +1559,16 @@ public class AppInstrumentDetailsPage {
 
     public void getExecutedPrice() {
         executedPrice = readConfirmationExecutedPrice();
+        // History timestamps are second-resolution. Truncate so an equal second is not treated as earlier.
+        openConfirmationTime = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
+        getPageElement.logInfo("Captured open confirmation time: " + openConfirmationTime);
     }
 
-    // Close confirmation shows Open Price and Current Price. History close fill is compared to Current Price only.
+    // Close confirmation shows Open Price and Current Price. History close identity uses this capture time.
     public void captureCloseConfirmationPrice() {
         if (isEgm()) {
             captureEgmCloseConfirmationPrice();
+            stampCloseConfirmationTime();
             return;
         }
         getPageElement.clearPageSourceCache();
@@ -1572,7 +1586,14 @@ public class AppInstrumentDetailsPage {
             throw new NoSuchElementException("Could not find value in hierarchy for label: Current Price");
         }
         closeExecutedPrice = normalized;
+        stampCloseConfirmationTime();
         getPageElement.logInfo("Captured close confirmation price from [Current Price]: " + closeExecutedPrice);
+    }
+
+    private void stampCloseConfirmationTime() {
+        // History timestamps are second-resolution. Truncate so an equal second is not treated as earlier.
+        closeConfirmationTime = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
+        getPageElement.logInfo("Captured close confirmation time: " + closeConfirmationTime);
     }
 
     // EGM close confirmation labels the fill Current. Open is the original fill and is not stored.
@@ -1935,17 +1956,35 @@ public class AppInstrumentDetailsPage {
         };
     }
 
-    // EGM market confirmation uses Target for the executed price and has no Price row to fall back to.
+    // EGM market confirmation uses Target. Cancel confirmation labels the same pending price Target Price.
     private String readEgmConfirmationTargetPrice() {
         String raw = getPageElement.readLabelValueFast("Target");
+        String label = "Target";
         if (raw == null || raw.isBlank()) {
             raw = getPageElement.findSequentialOverlayValue("Target");
         }
         if (raw == null || raw.isBlank()) {
+            raw = getPageElement.readLabelValueFast("Target Price");
+            label = "Target Price";
+        }
+        if (raw == null || raw.isBlank()) {
+            raw = getPageElement.findSequentialOverlayValue("Target Price");
+            label = "Target Price";
+        }
+        if (raw == null || raw.isBlank()) {
             throw new NoSuchElementException("Could not find value in hierarchy for label: Target");
         }
-        getPageElement.logInfo("Captured confirmation price from [Target]: " + raw);
-        return getPageElement.normalizeByLabel("Target", raw.trim(), "");
+        getPageElement.logInfo("Captured confirmation price from [" + label + "]: " + raw);
+        return getPageElement.normalizeByLabel(label, raw.trim(), "");
+    }
+
+    // Closing x must dismiss the cancel confirmation and leave the pending order in place.
+    public void closeCancelPendingOrderConfirmation() {
+        closeConfirmation();
+        By overlay = By.xpath("//android.view.ViewGroup[@resource-id='RNE__Overlay']");
+        if (!confirmationOverlayClosed(overlay)) {
+            throw new TimeoutException("Cancel pending confirmation overlay stayed open");
+        }
     }
 
     private String firstCapturedOrderPrice() {
@@ -2046,6 +2085,13 @@ public class AppInstrumentDetailsPage {
     private static final By EGM_MARKET_ORDER = By.xpath(
             "//*[@text='Market Order' or @content-desc='Market Order']"
     );
+    // The closed EGM ticket exposes the order type as one clickable row.
+    private static final By EGM_ORDER_TYPE_ROW = By.xpath(
+            "//*[@clickable='true' and @content-desc='Order, Market Order']"
+    );
+    private static final By EGM_ORDER_SHEET_TITLE = By.xpath(
+            "//android.widget.TextView[@text='Order']"
+    );
 
     private void enableEgmPendingOrder() {
         waitForOrderTicket();
@@ -2125,29 +2171,130 @@ public class AppInstrumentDetailsPage {
     }
 
     private void openEgmMarketOrderPicker() {
+        if ((isEgmLimitStopOptionShown() || isEgmOrderSheetOpen()) && revealEgmLimitStopOption()) {
+            return;
+        }
         List<By> triggers = List.of(
+                EGM_ORDER_TYPE_ROW,
                 EGM_MARKET_ORDER,
                 By.xpath("//*[@text='Market Order' or @content-desc='Market Order']/parent::android.view.ViewGroup")
         );
         TimeoutException lastError = null;
         for (By locator : triggers) {
+            // A second tap on Market Order closes an Order sheet that is already open.
+            if (isEgmOrderSheetOpen()) {
+                break;
+            }
             if (!tapSmallestShown(locator, 4)) {
                 continue;
             }
-            if (isShownWithin(EGM_LIMIT_STOP_ORDER, 4)) {
+            if (revealEgmLimitStopOption()) {
                 return;
+            }
+            if (isEgmOrderSheetOpen()) {
+                break;
             }
         }
-        try {
-            // The dropdown chevron sits to the right of a short Market Order label.
-            abs.tapVisibleRight(EGM_MARKET_ORDER, 4);
-            if (isShownWithin(EGM_LIMIT_STOP_ORDER, 4)) {
-                return;
+        if (!isEgmOrderSheetOpen()) {
+            try {
+                // The dropdown chevron sits to the right of the Market Order label.
+                abs.tapVisibleRight(EGM_MARKET_ORDER, 4);
+                if (revealEgmLimitStopOption()) {
+                    return;
+                }
+            } catch (TimeoutException e) {
+                lastError = e;
             }
-        } catch (TimeoutException e) {
-            lastError = e;
+        } else if (revealEgmLimitStopOption()) {
+            return;
         }
         throw new TimeoutException("Failed to open EGM order type dropdown", lastError);
+    }
+
+    // The Order sheet can open collapsed and show only its title. Expand it before waiting for the option.
+    private boolean revealEgmLimitStopOption() {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(6))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isEgmLimitStopOptionShown() || isEgmOrderSheetOpen());
+        } catch (TimeoutException e) {
+            return false;
+        }
+        if (isEgmLimitStopOptionShown()) {
+            return true;
+        }
+        if (!isEgmOrderSheetOpen()) {
+            return false;
+        }
+        expandEgmOrderSheet();
+        return waitForEgmLimitStopOption(6);
+    }
+
+    private boolean waitForEgmLimitStopOption(int seconds) {
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> isEgmLimitStopOptionShown());
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    // The ticket label Order sits near the order-type row. The sheet title is the lower Order label.
+    private boolean isEgmOrderSheetOpen() {
+        return egmOrderSheetTitleBounds() != null;
+    }
+
+    private int[] egmOrderSheetTitleBounds() {
+        Dimension window = driver.manage().window().getSize();
+        int minY = (int) (window.getHeight() * 0.55);
+        int[] best = null;
+        int bestY = Integer.MIN_VALUE;
+        for (WebElement element : driver.findElements(EGM_ORDER_SHEET_TITLE)) {
+            int[] box = parseBounds(orderTypeBounds(element));
+            if (box == null || !boundsCenterInWindow(box)) {
+                continue;
+            }
+            int centerY = (box[1] + box[3]) / 2;
+            if (centerY < minY || centerY <= bestY) {
+                continue;
+            }
+            best = box;
+            bestY = centerY;
+        }
+        return best;
+    }
+
+    private void expandEgmOrderSheet() {
+        int[] title = egmOrderSheetTitleBounds();
+        if (title == null) {
+            return;
+        }
+        Dimension window = driver.manage().window().getSize();
+        // The drag handle is centered above the collapsed Order title.
+        int startX = window.getWidth() / 2;
+        int startY = Math.max(1, title[1] - 24);
+        int endY = Math.max(1, (int) (window.getHeight() * 0.45));
+        if (startY <= endY) {
+            startY = Math.min(window.getHeight() - 2, Math.max(title[3] + 8, startY));
+        }
+        getPageElement.logInfo("Expanding collapsed EGM Order sheet from "
+                + startX + "," + startY + " to " + startX + "," + endY);
+        swipeEgmOrderSheet(startX, startY, startX, endY);
+    }
+
+    private void swipeEgmOrderSheet(int startX, int startY, int endX, int endY) {
+        PointerInput finger = new PointerInput(PointerInput.Kind.TOUCH, "finger");
+        Sequence swipe = new Sequence(finger, 1);
+        swipe.addAction(finger.createPointerMove(Duration.ZERO,
+                PointerInput.Origin.viewport(), startX, startY));
+        swipe.addAction(finger.createPointerDown(PointerInput.MouseButton.LEFT.asArg()));
+        swipe.addAction(new Pause(finger, Duration.ofMillis(150)));
+        swipe.addAction(finger.createPointerMove(Duration.ofMillis(500),
+                PointerInput.Origin.viewport(), endX, endY));
+        swipe.addAction(finger.createPointerUp(PointerInput.MouseButton.LEFT.asArg()));
+        driver.perform(Collections.singletonList(swipe));
     }
 
     private boolean isShownWithin(By locator, int seconds) {
@@ -3669,6 +3816,23 @@ public class AppInstrumentDetailsPage {
     }
 
     public boolean getTpslToggleStatus() {
+        // EGM order ticket has no android.widget.Switch. The Take Profit & Stop Loss label is a TextView.
+        if (isEgm()) {
+            By tpslLabel = By.xpath(
+                    "//android.widget.TextView[contains(@text,'Take Profit') and contains(@text,'Stop Loss')]"
+                            + " | //*[contains(@content-desc,'Take Profit') and contains(@content-desc,'Stop Loss')]"
+            );
+            try {
+                new WebDriverWait(driver, Duration.ofSeconds(10))
+                        .ignoring(StaleElementReferenceException.class)
+                        .until(d -> !d.findElements(tpslLabel).isEmpty()
+                                || !d.findElements(ORDER_TICKET_MARKER).isEmpty());
+                return true;
+            } catch (TimeoutException e) {
+                getPageElement.logInfo("EGM new order ticket was not visible: " + e.getMessage());
+                return false;
+            }
+        }
         return stopLossSwitchAos.isDisplayed();
     }
 

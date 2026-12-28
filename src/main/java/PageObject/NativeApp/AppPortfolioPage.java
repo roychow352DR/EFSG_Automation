@@ -741,6 +741,9 @@ public class AppPortfolioPage {
             return false;
         }
         String expectedType = orderType.trim();
+        if (isEgmPortfolio()) {
+            return waitForEgmCreatedPendingOrderType(symbol, direction, expectedType, expectedPrice);
+        }
         try {
             return new WebDriverWait(driver, Duration.ofSeconds(20))
                     .ignoring(StaleElementReferenceException.class)
@@ -777,6 +780,10 @@ public class AppPortfolioPage {
         if (!filter.isBlank() && !"All".equalsIgnoreCase(filter) && !symbol.equals(filter)) {
             throw new IllegalStateException(
                     "Stored pending-order filter [" + filter + "] does not match traded symbol [" + symbol + "]");
+        }
+        if (isEgmPortfolio()) {
+            cancelEgmCreatedPendingOrder();
+            return;
         }
         PendingRowMatch match = topmostCreatedPendingOrder(symbol, direction, orderType, expectedPrice);
         if (match == null) {
@@ -1511,7 +1518,7 @@ public class AppPortfolioPage {
         int minFooterY = (int) (window.getHeight() * 0.72);
         int limit = window.getHeight() - px(72);
         for (String label : List.of("Home", "Markets", "Portfolio", "Discover", "Me")) {
-            for (WebElement labelElement : driver.findElements(By.xpath(
+            for (WebElement labelElement : findElementsRecovering(By.xpath(
                     "//*[@text='" + label + "' or @content-desc='" + label + "']"))) {
                 try {
                     int[] box = visibleBox(labelElement);
@@ -1534,7 +1541,7 @@ public class AppPortfolioPage {
         int midX = window.getWidth() / 2;
         int[] best = null;
         int bestArea = 0;
-        for (WebElement element : driver.findElements(By.xpath("//*[@clickable='true']"))) {
+        for (WebElement element : findElementsRecovering(By.xpath("//*[@clickable='true']"))) {
             try {
                 int[] box = visibleBox(element);
                 if (box == null) {
@@ -1593,11 +1600,38 @@ public class AppPortfolioPage {
         }
     }
 
+    // Reverse of scrollPortfolioListUp. Drag down so cards that moved above the list top come back into view.
+    private void scrollPortfolioListDown() {
+        Dimension window = driver.manage().window().getSize();
+        int startX = (int) (window.getWidth() * 0.18);
+        int listTop = listAreaTopY();
+        int aboveButtonY = egmPortfolioTapLimitY();
+        int startY = Math.max(listTop + px(24), px(72));
+        int endY = Math.min(aboveButtonY, startY + px(160));
+        if (endY <= startY) {
+            endY = Math.min(window.getHeight() - px(40), startY + px(40));
+        }
+        System.out.println("Dragging the portfolio history list down to reveal a card above the list, from "
+                + startX + "," + startY + " to " + startX + "," + endY);
+        ((JavascriptExecutor) driver).executeScript("mobile: dragGesture", Map.of(
+                "startX", startX,
+                "startY", startY,
+                "endX", startX,
+                "endY", endY,
+                "speed", 1200
+        ));
+        try {
+            Thread.sleep(400);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     // Use the lowest Buy, Sell, or Lots label that is still above the circular action button.
     private int portfolioCardDragStartY(int aboveButtonY) {
         int listTop = listAreaTopY();
         int best = -1;
-        for (WebElement label : driver.findElements(By.xpath(
+        for (WebElement label : findElementsRecovering(By.xpath(
                 "//*[@text='Buy' or @text='BUY' or @text='Sell' or @text='SELL' or @text='Lots'"
                         + " or @content-desc='Buy' or @content-desc='BUY' or @content-desc='Sell'"
                         + " or @content-desc='SELL' or @content-desc='Lots']"))) {
@@ -2044,7 +2078,7 @@ public class AppPortfolioPage {
                 By.xpath("//*[@content-desc='Newest to Oldest' or @text='Newest to Oldest']"),
                 By.xpath("//*[@text='History' or @content-desc='History']")
         )) {
-            for (WebElement el : driver.findElements(locator)) {
+            for (WebElement el : findElementsRecovering(locator)) {
                 int[] box = parseBounds(elementAttribute(el, "bounds"));
                 if (box != null && box[3] > box[1] && box[3] - box[1] <= 140) {
                     return box[3] + 8;
@@ -2057,7 +2091,7 @@ public class AppPortfolioPage {
     private int footerTopY() {
         Dimension window = driver.manage().window().getSize();
         int minFooterY = (int) (window.getHeight() * 0.75);
-        for (WebElement el : driver.findElements(By.xpath(
+        for (WebElement el : findElementsRecovering(By.xpath(
                 "//*[@content-desc='Home' or @text='Home']"))) {
             int[] box = parseBounds(elementAttribute(el, "bounds"));
             if (box != null && box[1] > minFooterY) {
@@ -2065,6 +2099,33 @@ public class AppPortfolioPage {
             }
         }
         return window.getHeight() - px(88);
+    }
+
+    // findElements itself throws when a live quote rebuilds the hierarchy.
+    // A per-node stale catch never runs in that case, so retry the query.
+    private List<WebElement> findElementsRecovering(By locator) {
+        StaleElementReferenceException lastStale = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return driver.findElements(locator);
+            } catch (StaleElementReferenceException e) {
+                lastStale = e;
+                if (attempt == 3) {
+                    throw e;
+                }
+                System.out.println("Hierarchy query was stale, attempt " + attempt);
+                pauseAfterStale();
+            }
+        }
+        throw lastStale;
+    }
+
+    private void pauseAfterStale() {
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private int px(float dp) {
@@ -2136,24 +2197,671 @@ public class AppPortfolioPage {
     }
 
     public void cancelPendingOrder() {
-        if (driver instanceof AndroidDriver) {
-            tapButtonOnRow("cancel");
-            confirmCancelOrder();
+        if (!(driver instanceof AndroidDriver)) {
+            return;
+        }
+        if (isEgmPortfolio()) {
+            cancelEgmCreatedPendingOrder();
+            return;
+        }
+        tapButtonOnRow("cancel");
+        confirmCancelOrder();
+    }
+
+    // EGM pending cards print Buy/Sell. Match the created card, then compare that chip with the captured side.
+    public boolean isValueDisplayedCorrect(String expectedDirection) {
+        if (!(driver instanceof AndroidDriver)) {
+            return false;
+        }
+        String expected = trimmedOrNull(expectedDirection);
+        String symbol = trimmedOrNull(AppMarketsPage.tradeSymbol);
+        String capturedDirection = trimmedOrNull(AppTradeView.selectedDirection);
+        String priceText = trimmedOrNull(AppInstrumentDetailsPage.stopOrderPrice);
+        String orderType = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        if (expected == null || symbol == null || capturedDirection == null
+                || priceText == null || orderType == null) {
+            System.out.println("Portfolio direction check is missing symbol, direction, order type, or target price");
+            return false;
+        }
+        if (!expected.equalsIgnoreCase(capturedDirection)) {
+            System.out.println("Portfolio direction check expected " + expected
+                    + " but the captured direction is " + capturedDirection);
+            return false;
+        }
+        BigDecimal expectedPrice = pendingDisplayedPrice(priceText);
+        if (expectedPrice == null) {
+            System.out.println("Portfolio direction check target price is not numeric: " + priceText);
+            return false;
+        }
+        waitForPortfolioPage();
+        try {
+            boolean matched = new WebDriverWait(driver, Duration.ofSeconds(15))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> createdPendingOrderShowsDirection(
+                            symbol, expected, orderType, expectedPrice) ? Boolean.TRUE : null);
+            if (matched) {
+                System.out.println("Portfolio pending order direction " + expected
+                        + " is displayed for " + symbol + " " + orderType + " at " + priceText);
+            }
+            return matched;
+        } catch (TimeoutException e) {
+            System.out.println("Portfolio pending order direction " + expected
+                    + " was not displayed for " + symbol + " " + orderType + " at " + priceText);
+            return false;
         }
     }
 
-    public boolean isValueDisplayedCorrect(String label) {
-        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
-        wait.ignoring(StaleElementReferenceException.class);
-
-        try {
-            return wait.until(d -> {
-                String source = d.getPageSource();
-                return source != null && source.contains(label);
-            });
-        } catch (TimeoutException e) {
+    private boolean createdPendingOrderShowsDirection(String symbol, String expectedDirection,
+                                                      String orderType, BigDecimal expectedPrice) {
+        PendingRowMatch match = topmostPendingOrderForDirection(
+                symbol, expectedDirection, orderType, expectedPrice);
+        if (match == null) {
             return false;
         }
+        String observed = pendingCardDirection(match);
+        return observed != null && expectedDirection.equalsIgnoreCase(observed);
+    }
+
+    // EBL and EGM pending cards show Limit or Stop. EIEHK pending rows may show direction and price only.
+    private PendingRowMatch topmostPendingOrderForDirection(String symbol, String direction, String orderType,
+                                                            BigDecimal expectedPrice) {
+        int listTop = listAreaTopY();
+        int footerTop = footerTopY();
+        List<HistoryText> texts = pendingTextsInList(listTop, footerTop);
+        List<HistoryText> codes = pendingProductCodes(texts);
+        for (int i = 0; i < codes.size(); i++) {
+            HistoryText code = codes.get(i);
+            if (!symbol.equals(code.text)) {
+                continue;
+            }
+            int bandBottom = i + 1 < codes.size() ? codes.get(i + 1).top : footerTop;
+            if (pendingRowMatchesDirection(texts, code, bandBottom, direction, orderType, expectedPrice)) {
+                return new PendingRowMatch(code, codes);
+            }
+        }
+        return null;
+    }
+
+    private boolean pendingRowMatchesDirection(List<HistoryText> texts, HistoryText code, int bandBottom,
+                                               String direction, String orderType, BigDecimal expectedPrice) {
+        if (direction == null || expectedPrice == null) {
+            return false;
+        }
+        int bandTop = code.top - px(16);
+        boolean directionFound = false;
+        boolean priceFound = false;
+        boolean typeFound = false;
+        boolean typeVisible = false;
+        for (HistoryText other : texts) {
+            int otherCenter = (other.top + other.bottom) / 2;
+            if (otherCenter < bandTop || otherCenter >= bandBottom) {
+                continue;
+            }
+            if (direction.equalsIgnoreCase(other.text)) {
+                directionFound = true;
+            }
+            if ("Limit".equalsIgnoreCase(other.text) || "Stop".equalsIgnoreCase(other.text)) {
+                typeVisible = true;
+                if (orderType != null && orderType.equalsIgnoreCase(other.text)) {
+                    typeFound = true;
+                }
+            }
+            BigDecimal displayed = pendingDisplayedPrice(other.text);
+            if (displayed != null && displayed.compareTo(expectedPrice) == 0) {
+                priceFound = true;
+            }
+        }
+        return directionFound && priceFound && (!typeVisible || typeFound);
+    }
+
+    private String pendingCardDirection(PendingRowMatch match) {
+        int listTop = listAreaTopY();
+        int footerTop = footerTopY();
+        List<HistoryText> texts = pendingTextsInList(listTop, footerTop);
+        int bandBottom = footerTop;
+        for (HistoryText code : match.codes()) {
+            if (code.top > match.code().top && code.top < bandBottom) {
+                bandBottom = code.top;
+            }
+        }
+        int bandTop = match.code().top - px(16);
+        for (HistoryText text : texts) {
+            int center = (text.top + text.bottom) / 2;
+            if (center < bandTop || center >= bandBottom) {
+                continue;
+            }
+            if ("BUY".equalsIgnoreCase(text.text) || "SELL".equalsIgnoreCase(text.text)) {
+                return text.text;
+            }
+        }
+        return null;
+    }
+
+    // EGM portfolio pending cards hide the wide Cancel button under the footer until the list is scrolled.
+    private void cancelEgmCreatedPendingOrder() {
+        String symbol = trimmedOrNull(AppMarketsPage.tradeSymbol);
+        String direction = trimmedOrNull(AppTradeView.selectedDirection);
+        String priceText = trimmedOrNull(AppInstrumentDetailsPage.stopOrderPrice);
+        String orderType = displayedPendingOrderType(AppInstrumentDetailsPage.stopOrderType);
+        BigDecimal expectedPrice = priceText == null ? null : pendingDisplayedPrice(priceText);
+        if (symbol == null || direction == null || orderType == null || expectedPrice == null) {
+            throw new IllegalStateException("Created pending order identity is blank");
+        }
+        String missing = missingEgmPendingIdentity();
+        if (missing != null) {
+            throw new IllegalStateException(missing);
+        }
+        waitForPortfolioPage();
+        Point cancel = revealEgmCreatedPendingCancel(symbol, direction, orderType, expectedPrice);
+        if (cancel == null) {
+            throw new TimeoutException("EGM portfolio Cancel button was not visible on the created pending order");
+        }
+        System.out.println("Tapping EGM portfolio Cancel on created pending order " + symbol + " "
+                + direction + " " + orderType + " at " + cancel.getX() + "," + cancel.getY());
+        abs.tapAt(cancel.getX(), cancel.getY());
+        if (!confirmationDialogueVisible(5)) {
+            scrollPortfolioListUp();
+            Point retry = revealEgmCreatedPendingCancel(symbol, direction, orderType, expectedPrice);
+            if (retry == null) {
+                throw new TimeoutException("EGM portfolio Cancel confirmation did not open");
+            }
+            System.out.println("Retrying EGM portfolio Cancel on created pending order at "
+                    + retry.getX() + "," + retry.getY());
+            abs.tapAt(retry.getX(), retry.getY());
+        }
+        confirmCancelOrder();
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(12))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> createdEgmPendingCancelConfirmed(symbol, direction, orderType, expectedPrice));
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Created EGM pending order cancel could not be confirmed", e);
+        }
+    }
+
+    // EGM leaves Portfolio after Cancel. Success needs a readable pending list and a missing created identity.
+    // The cancelled toast is supporting evidence only and cannot confirm cleanup by itself.
+    private boolean createdEgmPendingCancelConfirmed(String symbol, String direction, String orderType,
+                                                     BigDecimal expectedPrice) {
+        if (cancelConfirmationStillOpen()) {
+            return false;
+        }
+        List<HistoryText> texts = pendingCancelSnapshotTexts();
+        if (texts.isEmpty()) {
+            return false;
+        }
+        boolean onPortfolio = portfolioListChromeVisible();
+        boolean onInstrumentPending = egmInstrumentPendingOrdersVisible(symbol);
+        if (!onPortfolio && !onInstrumentPending) {
+            return false;
+        }
+        if (!pendingListSnapshotReadable(texts, symbol, onPortfolio)) {
+            return false;
+        }
+        return !createdPendingOrderStillVisible(texts, symbol, direction, orderType, expectedPrice, onPortfolio);
+    }
+
+    // Chrome or a header symbol is not enough. The pending cards themselves must be loaded.
+    private boolean pendingListSnapshotReadable(List<HistoryText> texts, String symbol, boolean onPortfolio) {
+        boolean symbolVisible = false;
+        boolean pendingChromeVisible = false;
+        boolean cardBodyVisible = false;
+        boolean cardPriceVisible = false;
+        for (HistoryText text : texts) {
+            if (symbol.equals(text.text)) {
+                symbolVisible = true;
+            }
+            if ("Pending Orders".equalsIgnoreCase(text.text)
+                    || "Newest to Oldest".equalsIgnoreCase(text.text)
+                    || "History".equalsIgnoreCase(text.text)) {
+                pendingChromeVisible = true;
+            }
+            if (pendingCardBodyLabel(text.text)) {
+                cardBodyVisible = true;
+            }
+            if (pendingDisplayedPrice(text.text) != null) {
+                cardPriceVisible = true;
+            }
+        }
+        if (!cardBodyVisible || !cardPriceVisible) {
+            return false;
+        }
+        if (onPortfolio) {
+            return pendingChromeVisible || symbolVisible;
+        }
+        return symbolVisible && pendingChromeVisible;
+    }
+
+    private boolean pendingCardBodyLabel(String text) {
+        return "Buy".equalsIgnoreCase(text)
+                || "Sell".equalsIgnoreCase(text)
+                || "Limit".equalsIgnoreCase(text)
+                || "Stop".equalsIgnoreCase(text)
+                || "Lots".equalsIgnoreCase(text)
+                || "Target".equalsIgnoreCase(text)
+                || "Cancel".equalsIgnoreCase(text)
+                || "Modify".equalsIgnoreCase(text);
+    }
+
+    private List<HistoryText> pendingCancelSnapshotTexts() {
+        List<HistoryText> texts = new ArrayList<>();
+        for (WebElement element : findElementsRecovering(By.className("android.widget.TextView"))) {
+            try {
+                int[] box = visibleBox(element);
+                if (box == null) {
+                    continue;
+                }
+                addHistoryLabel(texts, elementAttribute(element, "text"), box);
+                String description = elementAttribute(element, "content-desc");
+                String text = elementAttribute(element, "text");
+                if (description != null && (text == null || !description.trim().equalsIgnoreCase(text.trim()))) {
+                    addHistoryLabel(texts, description, box);
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return texts;
+    }
+
+    private boolean createdPendingOrderStillVisible(List<HistoryText> texts, String symbol, String direction,
+                                                    String orderType, BigDecimal expectedPrice, boolean onPortfolio) {
+        if (onPortfolio && topmostCreatedPendingOrder(symbol, direction, orderType, expectedPrice) != null) {
+            return true;
+        }
+        return createdPendingIdentityVisibleInTexts(texts, symbol, direction, orderType, expectedPrice);
+    }
+
+    private boolean cancelConfirmationStillOpen() {
+        return !findElementsRecovering(By.xpath(
+                "//*[@resource-id='RNE__Overlay']"
+                        + " | //*[@text='Cancel Order']"
+                        + " | //*[@text='Order Confirmation' or @text='Confirm Order']")).isEmpty();
+    }
+
+    // Instrument pending cards omit the product code. Match direction, type, and target on the same card.
+    private boolean createdPendingIdentityVisibleInTexts(List<HistoryText> texts, String symbol, String direction,
+                                                         String orderType, BigDecimal expectedPrice) {
+        boolean symbolVisible = false;
+        for (HistoryText text : texts) {
+            if (symbol.equals(text.text)) {
+                symbolVisible = true;
+                break;
+            }
+        }
+        if (!symbolVisible) {
+            return false;
+        }
+        int band = px(120);
+        for (HistoryText priceText : texts) {
+            BigDecimal displayed = pendingDisplayedPrice(priceText.text);
+            if (displayed == null || displayed.compareTo(expectedPrice) != 0) {
+                continue;
+            }
+            int priceCenter = (priceText.top + priceText.bottom) / 2;
+            boolean directionFound = false;
+            boolean typeFound = false;
+            for (HistoryText other : texts) {
+                int otherCenter = (other.top + other.bottom) / 2;
+                if (Math.abs(otherCenter - priceCenter) > band) {
+                    continue;
+                }
+                if (direction.equalsIgnoreCase(other.text)) {
+                    directionFound = true;
+                }
+                if (orderType.equalsIgnoreCase(other.text)) {
+                    typeFound = true;
+                }
+            }
+            if (directionFound && typeFound) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean egmInstrumentPendingOrdersVisible(String symbol) {
+        if (portfolioListChromeVisible()) {
+            return false;
+        }
+        boolean pendingTab = !findElementsRecovering(By.xpath(
+                "//*[@text='Pending Orders' or @content-desc='Pending Orders']")).isEmpty();
+        boolean instrumentChrome = !findElementsRecovering(By.xpath(
+                "//*[@text='View All Positions' or @content-desc='View All Positions'"
+                        + " or @text='Contract' or @content-desc='Contract'"
+                        + " or @text='Chart' or @content-desc='Chart']")).isEmpty();
+        boolean symbolVisible = !findElementsRecovering(By.xpath(
+                "//*[@text='" + symbol + "' or @content-desc='" + symbol + "']")).isEmpty();
+        return pendingTab && instrumentChrome && symbolVisible;
+    }
+
+    private Point revealEgmCreatedPendingCancel(String symbol, String direction, String orderType,
+                                                BigDecimal expectedPrice) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            Point point = waitForTappableEgmCreatedPendingCancel(symbol, direction, orderType, expectedPrice);
+            if (point != null) {
+                return point;
+            }
+            boolean aboveList = false;
+            try {
+                aboveList = egmPendingTargetAboveList(readEgmPendingSnapshot().texts(), symbol, expectedPrice,
+                        listAreaTopY());
+            } catch (StaleElementReferenceException ignored) {
+                // Keep the default upward scroll when this snapshot is stale.
+            }
+            if (aboveList) {
+                scrollPortfolioListDown();
+            } else {
+                scrollPortfolioListUp();
+            }
+        }
+        return waitForTappableEgmCreatedPendingCancel(symbol, direction, orderType, expectedPrice);
+    }
+
+    // Re-read the created card before scrolling. Stop when that row Cancel is already tappable.
+    private Point waitForTappableEgmCreatedPendingCancel(String symbol, String direction, String orderType,
+                                                         BigDecimal expectedPrice) {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            Point point = egmCreatedPendingCancelPointRecovering(symbol, direction, orderType, expectedPrice);
+            if (point != null) {
+                return point;
+            }
+            if (attempt < 3) {
+                System.out.println("Created pending Cancel was not tappable yet, snapshot retry " + attempt);
+                pauseAfterStale();
+            }
+        }
+        return null;
+    }
+
+    // Retry a stale Cancel lookup in place. Scroll only when the button is still off-screen.
+    private Point egmCreatedPendingCancelPointRecovering(String symbol, String direction, String orderType,
+                                                         BigDecimal expectedPrice) {
+        StaleElementReferenceException lastStale = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return egmCreatedPendingCancelPoint(symbol, direction, orderType, expectedPrice);
+            } catch (StaleElementReferenceException e) {
+                lastStale = e;
+                if (attempt == 3) {
+                    throw e;
+                }
+                System.out.println("EGM portfolio Cancel lookup was stale, attempt " + attempt);
+                pauseAfterStale();
+            }
+        }
+        throw lastStale;
+    }
+
+    private Point egmCreatedPendingCancelPoint(String symbol, String direction, String orderType,
+                                               BigDecimal expectedPrice) {
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        EgmPendingSnapshot snapshot = readEgmPendingSnapshot();
+        EgmPendingCard card = egmCreatedPendingCard(snapshot.texts(), symbol, direction, expectedPrice,
+                listTop, visibleBottom);
+        if (card == null || !orderType.equalsIgnoreCase(card.orderType())) {
+            return null;
+        }
+        int minWidth = px(64);
+        int minHeight = px(28);
+        int maxHeight = px(88);
+        int[] best = null;
+        for (int[] box : snapshot.cancelBoxes()) {
+            int width = box[2] - box[0];
+            int height = box[3] - box[1];
+            int centerY = (box[1] + box[3]) / 2;
+            if (width < minWidth || height < minHeight || height > maxHeight) {
+                continue;
+            }
+            if (centerY < card.code().top || centerY >= card.cardBottom()) {
+                continue;
+            }
+            if (centerY < listTop || box[3] > visibleBottom) {
+                continue;
+            }
+            if (best == null || box[1] < best[1]) {
+                best = box;
+            }
+        }
+        if (best == null) {
+            return null;
+        }
+        return new Point((best[0] + best[2]) / 2, (best[1] + best[3]) / 2);
+    }
+
+    // EGM pending card: product code, then Buy/Sell, Limit/Stop, and timestamp on one line,
+    // then Lots and Target with their values underneath. The footer covers those values until scrolled.
+    private boolean waitForEgmCreatedPendingOrderType(String symbol, String direction, String expectedType,
+                                                      BigDecimal expectedPrice) {
+        String missing = missingEgmPendingIdentity();
+        if (missing != null) {
+            System.out.println(missing);
+            return false;
+        }
+        long started = System.currentTimeMillis();
+        int[] scrolls = {0};
+        String[] detail = {"Created EGM pending order card was not visible for " + symbol};
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(25))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        int listTop = listAreaTopY();
+                        int visibleBottom = egmPortfolioTapLimitY();
+                        List<HistoryText> texts = readEgmPendingSnapshot().texts();
+                        EgmPendingCard card = egmCreatedPendingCard(texts, symbol, direction, expectedPrice,
+                                listTop, visibleBottom);
+                        if (card == null && scrolls[0] < 4) {
+                            boolean scrolled = false;
+                            if (egmPendingTargetAboveList(texts, symbol, expectedPrice, listTop)) {
+                                System.out.println("EGM portfolio pending order card is above the list top; scrolling the list back");
+                                scrollPortfolioListDown();
+                                scrolled = true;
+                            } else if (System.currentTimeMillis() - started >= 3000
+                                    && egmPendingCardNeedsScroll(texts, symbol, listTop)) {
+                                System.out.println("EGM portfolio pending order card is covered or not fully readable; scrolling the list");
+                                scrollPortfolioListUp();
+                                scrolled = true;
+                            }
+                            if (scrolled) {
+                                scrolls[0]++;
+                                // Re-read in this poll so a card revealed near the timeout is still checked.
+                                listTop = listAreaTopY();
+                                visibleBottom = egmPortfolioTapLimitY();
+                                card = egmCreatedPendingCard(readEgmPendingSnapshot().texts(), symbol, direction,
+                                        expectedPrice, listTop, visibleBottom);
+                            }
+                        }
+                        if (card == null) {
+                            return false;
+                        }
+                        if (expectedType.equalsIgnoreCase(card.orderType())) {
+                            System.out.println("EGM portfolio pending order type " + card.orderType()
+                                    + " is displayed for " + symbol + " at " + card.timestamp());
+                            return true;
+                        }
+                        detail[0] = "Created EGM pending order type is '" + card.orderType()
+                                + "' instead of '" + expectedType + "' for " + symbol;
+                        return false;
+                    });
+        } catch (TimeoutException e) {
+            System.out.println(detail[0] + " (direction=" + direction + ", target=" + expectedPrice
+                    + ", confirmedAt=" + AppInstrumentDetailsPage.openConfirmationTime + ")");
+            return false;
+        }
+    }
+
+    private String missingEgmPendingIdentity() {
+        String volume = expectedHistoryVolume();
+        if (volume == null || volume.isBlank()) {
+            return "Created EGM pending order volume is missing";
+        }
+        if (AppInstrumentDetailsPage.openConfirmationTime == null) {
+            return "Created EGM pending order confirmation time is missing";
+        }
+        return null;
+    }
+
+    // One page-source read keeps every card field from the same frame while quotes refresh.
+    private EgmPendingSnapshot readEgmPendingSnapshot() {
+        Document document = parseHierarchy(driver.getPageSource());
+        NodeList nodes = document.getElementsByTagName("*");
+        List<HistoryText> texts = new ArrayList<>();
+        List<int[]> cancelBoxes = new ArrayList<>();
+        for (int i = 0; i < nodes.getLength(); i++) {
+            Element element = (Element) nodes.item(i);
+            if ("false".equals(element.getAttribute("displayed"))) {
+                continue;
+            }
+            int[] box = parseBounds(element.getAttribute("bounds"));
+            if (box == null || box[2] <= box[0] || box[3] <= box[1]) {
+                continue;
+            }
+            String text = element.getAttribute("text");
+            String description = element.getAttribute("content-desc");
+            if ("Cancel".equals(description) || "cancel".equals(description) || "Cancel".equals(text)) {
+                cancelBoxes.add(box);
+            }
+            if ("android.widget.TextView".equals(element.getTagName())) {
+                addHistoryLabel(texts, firstHierarchyText(text, description), box);
+            }
+        }
+        return new EgmPendingSnapshot(texts, cancelBoxes);
+    }
+
+    // Identity excludes the order type so the caller can compare the observed chip independently.
+    private EgmPendingCard egmCreatedPendingCard(List<HistoryText> texts, String symbol, String direction,
+                                                 BigDecimal expectedPrice, int listTop, int visibleBottom) {
+        String volume = expectedHistoryVolume();
+        LocalDateTime confirmedAt = AppInstrumentDetailsPage.openConfirmationTime;
+        if (volume == null || confirmedAt == null) {
+            return null;
+        }
+        EgmPendingCard latest = null;
+        for (HistoryText code : texts) {
+            if (!symbol.equals(code.text) || !historyTextFullyReadable(code, listTop, visibleBottom)) {
+                continue;
+            }
+            int cardBottom = nextEgmHistoryProductCodeTop(texts, code);
+            EgmPendingCard card = egmPendingCard(texts, code, cardBottom, direction, volume, expectedPrice,
+                    confirmedAt, listTop, visibleBottom);
+            if (card != null && (latest == null || card.timestamp().isAfter(latest.timestamp()))) {
+                latest = card;
+            }
+        }
+        return latest;
+    }
+
+    private EgmPendingCard egmPendingCard(List<HistoryText> texts, HistoryText code, int cardBottom,
+                                          String direction, String volume, BigDecimal expectedPrice,
+                                          LocalDateTime confirmedAt, int listTop, int visibleBottom) {
+        // px() queries the driver, so resolve tolerances once and keep only this card's fields.
+        int cardTop = code.top - px(8);
+        int sameLine = px(16);
+        List<HistoryText> fields = new ArrayList<>();
+        HistoryText typeText = null;
+        for (HistoryText other : texts) {
+            if (other.top < cardTop || other.top >= cardBottom) {
+                continue;
+            }
+            fields.add(other);
+            if (("Limit".equalsIgnoreCase(other.text) || "Stop".equalsIgnoreCase(other.text))
+                    && (typeText == null || other.top < typeText.top)) {
+                typeText = other;
+            }
+        }
+        if (typeText == null) {
+            return null;
+        }
+        int typeCenter = (typeText.top + typeText.bottom) / 2;
+        String today = LocalDate.now().toString();
+        HistoryText directionText = null;
+        HistoryText timestampText = null;
+        HistoryText lotsText = null;
+        for (HistoryText other : fields) {
+            if (Math.abs((other.top + other.bottom) / 2 - typeCenter) <= sameLine) {
+                if (directionText == null && direction.equalsIgnoreCase(other.text)) {
+                    directionText = other;
+                }
+                if (timestampText == null && other.text.startsWith(today)) {
+                    timestampText = other;
+                }
+            }
+            if (lotsText == null && "Lots".equalsIgnoreCase(other.text) && other.top >= typeText.top) {
+                lotsText = other;
+            }
+        }
+        if (directionText == null || timestampText == null || lotsText == null) {
+            return null;
+        }
+        LocalDateTime timestamp = historyTimestamp(timestampText.text);
+        // Confirmation time is truncated to seconds. The card must not be earlier than that stamp.
+        if (timestamp == null || timestamp.isBefore(confirmedAt)) {
+            return null;
+        }
+        HistoryText volumeText = egmLotsVolumeText(fields, lotsText, code, cardBottom, volume);
+        HistoryText targetHeader = egmHistoryPriceHeader(fields, code, cardBottom, lotsText, "Target");
+        HistoryText targetText = targetHeader == null
+                ? null
+                : egmHistoryPriceUnderHeader(fields, code, cardBottom, targetHeader);
+        if (volumeText == null || targetText == null) {
+            return null;
+        }
+        BigDecimal displayedPrice = pendingDisplayedPrice(targetText.text);
+        if (displayedPrice == null || displayedPrice.compareTo(expectedPrice) != 0) {
+            return null;
+        }
+        for (HistoryText field : List.of(typeText, directionText, timestampText, lotsText, volumeText,
+                targetHeader, targetText)) {
+            if (!historyTextFullyReadable(field, listTop, visibleBottom)) {
+                return null;
+            }
+        }
+        return new EgmPendingCard(code, cardBottom, typeText.text, timestamp);
+    }
+
+    // True when the card holding this target price has moved above the list top.
+    // A target price above every product code belongs to a card whose code is already off-screen.
+    private boolean egmPendingTargetAboveList(List<HistoryText> texts, String symbol, BigDecimal expectedPrice,
+                                              int listTop) {
+        List<HistoryText> codes = pendingProductCodes(texts);
+        int firstCodeTop = codes.isEmpty() ? Integer.MAX_VALUE : codes.get(0).top;
+        for (HistoryText text : texts) {
+            if (text.top < listTop || text.top >= firstCodeTop) {
+                continue;
+            }
+            BigDecimal displayed = pendingDisplayedPrice(text.text);
+            if (displayed != null && displayed.compareTo(expectedPrice) == 0) {
+                return true;
+            }
+        }
+        for (HistoryText code : texts) {
+            if (!symbol.equals(code.text) || code.top >= listTop) {
+                continue;
+            }
+            int cardBottom = nextEgmHistoryProductCodeTop(texts, code);
+            for (HistoryText other : texts) {
+                if (other.top < code.top || other.top >= cardBottom) {
+                    continue;
+                }
+                BigDecimal displayed = pendingDisplayedPrice(other.text);
+                if (displayed != null && displayed.compareTo(expectedPrice) == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean egmPendingCardNeedsScroll(List<HistoryText> texts, String symbol, int listTop) {
+        for (HistoryText text : texts) {
+            if (text.top >= listTop && (symbol.equals(text.text)
+                    || "Limit".equalsIgnoreCase(text.text)
+                    || "Stop".equalsIgnoreCase(text.text)
+                    || "Lots".equalsIgnoreCase(text.text))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String getValidationValue(String label) {
@@ -2169,6 +2877,7 @@ public class AppPortfolioPage {
 
     // EBL history is one row per deal: Open keeps the traded side, Close uses the opposite side.
     // EIEHK history is one card per position: Open: and Close: share the original side and volume.
+    // EGM history is one card per deal: Open or Close, Buy or Sell, timestamp, and Lots volume.
     public boolean historyPositionRecordVisible(String action) {
         if (!(driver instanceof AndroidDriver)) {
             return false;
@@ -2178,6 +2887,9 @@ public class AppPortfolioPage {
         String direction = expectedHistoryDirection(expectedAction);
         String volume = expectedHistoryVolume();
         try {
+            if (isEgmHistory()) {
+                return waitForEgmHistoryRecord(expectedAction, symbol, direction, volume);
+            }
             return new WebDriverWait(driver, Duration.ofSeconds(25))
                     .ignoring(StaleElementReferenceException.class)
                     .until(d -> historyRowMatches(expectedAction, symbol, direction, volume));
@@ -2188,14 +2900,60 @@ public class AppPortfolioPage {
                     + ", volume=" + volume);
             String actionLabel = isEiehkHistory() ? expectedAction + ":" : expectedAction;
             for (HistoryText text : visibleHistoryTexts()) {
-                if (text.text.equals(actionLabel) || text.text.equals(expectedAction) || text.text.equals(symbol)
-                        || text.text.equalsIgnoreCase(direction) || text.text.startsWith("20")) {
+                if (historyTimeoutLogText(text.text, actionLabel, expectedAction, symbol, direction)) {
                     System.out.println("Visible history text '" + text.text
                             + "' at " + text.left + "," + text.top);
                 }
             }
             return false;
         }
+    }
+
+    // EGM History is newest first. After a close, the Open card can sit under the footer.
+    // After Open scrolls down, the Close card can sit above the list top.
+    // Keep the wait bounded and scroll only a few times, re-reading after each drag.
+    private boolean waitForEgmHistoryRecord(String action, String symbol, String direction, String volume) {
+        long started = System.currentTimeMillis();
+        int[] scrolls = {0};
+        return new WebDriverWait(driver, Duration.ofSeconds(25))
+                .ignoring(StaleElementReferenceException.class)
+                .until(d -> {
+                    if (historyRowMatches(action, symbol, direction, volume)) {
+                        return true;
+                    }
+                    if (scrolls[0] < 4 && egmHistoryTargetAboveList(action, symbol)) {
+                        System.out.println("EGM portfolio history " + action
+                                + " card is above the list top; scrolling the list back");
+                        scrollPortfolioListDown();
+                        scrolls[0]++;
+                        return historyRowMatches(action, symbol, direction, volume);
+                    }
+                    if (scrolls[0] < 4
+                            && System.currentTimeMillis() - started >= 3000
+                            && egmHistoryCardNeedsScroll(action, symbol)) {
+                        System.out.println("EGM portfolio history " + action
+                                + " card is covered or not fully readable; scrolling the list");
+                        scrollPortfolioListUp();
+                        scrolls[0]++;
+                        return historyRowMatches(action, symbol, direction, volume);
+                    }
+                    return false;
+                });
+    }
+
+    private boolean historyTimeoutLogText(String text, String actionLabel, String expectedAction,
+                                          String symbol, String direction) {
+        if (text == null) {
+            return false;
+        }
+        if (text.equals(actionLabel) || text.equals(expectedAction) || text.equals(symbol)
+                || text.equalsIgnoreCase(direction) || text.startsWith("20")) {
+            return true;
+        }
+        return isEgmHistory() && ("Lots".equalsIgnoreCase(text)
+                || "Buy".equalsIgnoreCase(text)
+                || "Sell".equalsIgnoreCase(text)
+                || normalizeHistoryVolume(text) != null);
     }
 
     public String lastHistoryTransactionDetail() {
@@ -2216,17 +2974,33 @@ public class AppPortfolioPage {
             return waitForHistoryResult(() -> latestHistoryShowsProductName(name));
         }
         if (item != null && "Direction".equalsIgnoreCase(item.trim())) {
+            if (isEgmHistory()) {
+                return waitForEgmHistoryResult(this::latestHistoryShowsDirection);
+            }
             return waitForHistoryResult(this::latestHistoryShowsDirection);
         }
         if (item != null && "Open Price".equalsIgnoreCase(item.trim())) {
+            if (isEgmHistory()) {
+                return waitForEgmHistoryResult(() -> latestHistoryShowsPrice("Open"));
+            }
             return waitForHistoryResult(() -> latestHistoryShowsPrice("Open"));
         }
         if (item != null && "Close Price".equalsIgnoreCase(item.trim())) {
+            if (isEgmHistory()) {
+                return waitForEgmHistoryResult(() -> latestHistoryShowsPrice("Close"));
+            }
             return waitForHistoryResult(() -> latestHistoryShowsPrice("Close"));
         }
         String expectedCode = expectedHistoryProductCode(item);
         if (expectedCode == null) {
             return false;
+        }
+        if (isEgmHistory()) {
+            boolean shown = waitForEgmHistoryResult(() -> latestHistoryShowsProductCode(expectedCode));
+            if (!shown) {
+                logProductNameShownInsteadOfCode(expectedCode);
+            }
+            return shown;
         }
         try {
             return new WebDriverWait(driver, Duration.ofSeconds(25))
@@ -2255,6 +3029,9 @@ public class AppPortfolioPage {
         if (action == null) {
             System.out.println("Unsupported portfolio history action: " + expected);
             return false;
+        }
+        if (isEgmHistory()) {
+            return waitForEgmHistoryResult(() -> latestHistoryActionIs(action));
         }
         return waitForHistoryResult(() -> latestHistoryActionIs(action));
     }
@@ -2286,6 +3063,45 @@ public class AppPortfolioPage {
         }
     }
 
+    // Direction and Action on EGM History can sit under the center footer button.
+    // Keep this wait bounded, scroll only for those two checks, and re-read after each drag.
+    private boolean waitForEgmHistoryResult(Supplier<HistoryCodeResult> check) {
+        long started = System.currentTimeMillis();
+        int[] scrolls = {0};
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(25))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        if (check.get().shown()) {
+                            return true;
+                        }
+                        String symbol = trimmedHistorySymbol();
+                        if (scrolls[0] < 4 && egmLatestHistoryTargetAboveList(symbol)) {
+                            System.out.println("EGM portfolio history latest card is above the list top; scrolling the list back");
+                            scrollPortfolioListDown();
+                            scrolls[0]++;
+                            return check.get().shown();
+                        }
+                        if (scrolls[0] < 4
+                                && System.currentTimeMillis() - started >= 3000
+                                && egmLatestHistoryNeedsScroll(symbol)) {
+                            System.out.println("EGM portfolio history latest card is covered or not fully readable; scrolling the list");
+                            scrollPortfolioListUp();
+                            scrolls[0]++;
+                            return check.get().shown();
+                        }
+                        return false;
+                    });
+        } catch (TimeoutException e) {
+            HistoryCodeResult result = check.get();
+            lastHistoryTransactionDetail = result.detail();
+            if (result.detail() != null) {
+                System.out.println(result.detail());
+            }
+            return false;
+        }
+    }
+
     // History prices are read from text and content-desc via visibleHistoryLabels.
     // EBL: a plain decimal on the Price line to the right counts, and a plain decimal under Price still counts.
     // Signed P/L (plus, minus, parentheses, or percent) is ignored. The nearest plain decimal wins.
@@ -2306,7 +3122,70 @@ public class AppPortfolioPage {
         if (isEiehkHistory()) {
             return latestEiehkHistoryPrice(texts, symbol, volume, action, expected);
         }
+        if (isEgmHistory()) {
+            return latestEgmHistoryPrice(texts, symbol, volume, action, expected);
+        }
         return latestEblHistoryPrice(texts, symbol, volume, action, expected);
+    }
+
+    // EGM Close cards show both Open and Close fills under the Lots-line headers.
+    // After close, Open Price is read from that Close card. The matching Open card may sit under the footer.
+    private HistoryCodeResult latestEgmHistoryPrice(List<HistoryText> texts, String symbol, String volume,
+                                                     String action, String expectedPrice) {
+        EgmHistoryScan scan = egmSymbolScan(texts, symbol, volume);
+        if (scan.incompleteLatest()) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card is missing product code, direction, volume, or date for " + symbol);
+        }
+        HistoryFact latest = latestFact(scan.facts(), null);
+        if (latest == null) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card was not visible for " + symbol);
+        }
+        boolean closePositionCheck = AppInstrumentDetailsPage.closeConfirmationTime != null
+                || (AppInstrumentDetailsPage.closeExecutedPrice != null
+                && !AppInstrumentDetailsPage.closeExecutedPrice.isBlank());
+        String expectedAction = "Close".equals(action) || closePositionCheck ? "Close" : "Open";
+        if ("Close".equals(action) && !closePositionCheck) {
+            return new HistoryCodeResult(false,
+                    "Portfolio history Close confirmation time is missing for " + symbol);
+        }
+        if (!expectedAction.equals(latest.action)) {
+            return new HistoryCodeResult(false,
+                    "Latest history action is '" + latest.action + "' instead of " + expectedAction
+                            + " for " + symbol);
+        }
+        LocalDateTime confirmedAt = closePositionCheck
+                ? AppInstrumentDetailsPage.closeConfirmationTime
+                : AppInstrumentDetailsPage.openConfirmationTime;
+        if (confirmedAt == null) {
+            return new HistoryCodeResult(false,
+                    "Portfolio history " + expectedAction + " confirmation time is missing for " + symbol);
+        }
+        if (latest.timestamp == null) {
+            return new HistoryCodeResult(false,
+                    "Latest history " + latest.action + " timestamp was not readable for " + symbol);
+        }
+        // Confirmation time is truncated to seconds. History must not be earlier than that stamp.
+        if (latest.timestamp.isBefore(confirmedAt)) {
+            return new HistoryCodeResult(false,
+                    "Latest history " + latest.action + " timestamp " + latest.timestamp
+                            + " is before this trade confirmation " + confirmedAt + " for " + symbol);
+        }
+        String header = "Close".equals(action) ? "Close" : "Open";
+        HistoryCodeResult fillCheck = egmCardFillPriceReadable(texts, symbol, latest, header);
+        if (!fillCheck.shown()) {
+            return fillCheck;
+        }
+        HistoryText symbolText = egmSymbolTextForFact(texts, symbol, latest);
+        if (symbolText == null) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card was not visible for " + symbol);
+        }
+        int cardBottom = nextEgmHistoryProductCodeTop(texts, symbolText);
+        HistoryText priceText = egmHistoryFillPriceText(texts, symbolText, cardBottom, header);
+        String displayed = priceText == null ? null : priceText.text;
+        return historyPriceResult(action, symbol, latest.timestamp, expectedPrice, displayed);
     }
 
     private HistoryCodeResult latestEblHistoryPrice(List<HistoryText> texts, String symbol, String volume,
@@ -2706,7 +3585,50 @@ public class AppPortfolioPage {
         if (isEiehkHistory()) {
             return latestEiehkCardShowsCode(texts, symbol, openDirection, volume);
         }
+        if (isEgmHistory()) {
+            return latestEgmCardShowsCode(texts, symbol, volume);
+        }
         return latestEblRowsShowCode(texts, symbol, openDirection, closeDirection, volume);
+    }
+
+    // APP-3491 closes before History. EGM History is one card per deal, so Product Code
+    // is read from the latest Close card. The matching Open card may sit under the footer.
+    private HistoryCodeResult latestEgmCardShowsCode(List<HistoryText> texts, String symbol, String volume) {
+        EgmHistoryScan scan = egmSymbolScan(texts, symbol, volume);
+        if (scan.incompleteLatest()) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card is missing product code, direction, volume, or date for " + symbol);
+        }
+        HistoryFact latest = latestFact(scan.facts(), null);
+        if (latest == null) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card was not visible for " + symbol);
+        }
+        if (!"Close".equals(latest.action)) {
+            return new HistoryCodeResult(false,
+                    "Latest history action is '" + latest.action + "' instead of Close for " + symbol);
+        }
+        if (!symbol.equals(latest.identifier)) {
+            return new HistoryCodeResult(false,
+                    "Latest history card shows '" + latest.identifier
+                            + "' instead of product code '" + symbol + "'");
+        }
+        LocalDateTime confirmedAt = AppInstrumentDetailsPage.closeConfirmationTime;
+        if (confirmedAt == null) {
+            return new HistoryCodeResult(false,
+                    "Portfolio history Close confirmation time is missing for " + symbol);
+        }
+        if (latest.timestamp == null) {
+            return new HistoryCodeResult(false,
+                    "Latest history Close timestamp was not readable for " + symbol);
+        }
+        // Confirmation time is truncated to seconds. History must not be earlier than that stamp.
+        if (latest.timestamp.isBefore(confirmedAt)) {
+            return new HistoryCodeResult(false,
+                    "Latest history Close timestamp " + latest.timestamp
+                            + " is before this trade confirmation " + confirmedAt + " for " + symbol);
+        }
+        return new HistoryCodeResult(true, null);
     }
 
     private HistoryCodeResult latestEblRowsShowCode(List<HistoryText> texts, String symbol,
@@ -3007,6 +3929,9 @@ public class AppPortfolioPage {
         if (isEiehkHistory()) {
             return latestEiehkDirection(texts, symbol, openDirection, closeDirection, volume);
         }
+        if (isEgmHistory()) {
+            return latestEgmDirection(texts, symbol, openDirection, closeDirection, volume);
+        }
         return latestEblDirection(texts, symbol, openDirection, closeDirection, volume);
     }
 
@@ -3020,7 +3945,89 @@ public class AppPortfolioPage {
         if (isEiehkHistory()) {
             return latestEiehkAction(texts, symbol, volume, expectedAction);
         }
+        if (isEgmHistory()) {
+            return latestEgmAction(texts, symbol, volume, expectedAction);
+        }
         return latestEblAction(texts, symbol, volume, expectedAction);
+    }
+
+    // APP-3492 has not closed yet, so closeConfirmationTime is blank and Direction is an open-position check.
+    // APP-3521 captures closeConfirmationTime before History, so Direction is a close-position check.
+    // After a BUY close the Close card shows Sell, which expectedHistoryDirection("Close") already returns.
+    // Confirmation Target/Current can tick after capture, so History fill is required to be readable, not equal.
+    private HistoryCodeResult latestEgmDirection(List<HistoryText> texts, String symbol,
+                                                  String openDirection, String closeDirection, String volume) {
+        EgmHistoryScan scan = egmSymbolScan(texts, symbol, volume);
+        if (scan.incompleteLatest()) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card is missing product code, direction, volume, or date for " + symbol);
+        }
+        HistoryFact latest = latestFact(scan.facts(), null);
+        if (latest == null) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card was not visible for " + symbol);
+        }
+        boolean closePositionCheck = AppInstrumentDetailsPage.closeConfirmationTime != null
+                || (AppInstrumentDetailsPage.closeExecutedPrice != null
+                && !AppInstrumentDetailsPage.closeExecutedPrice.isBlank());
+        if (!closePositionCheck) {
+            if (!"Open".equals(latest.action)) {
+                return new HistoryCodeResult(false,
+                        "Latest history action is '" + latest.action + "' instead of Open for " + symbol);
+            }
+            HistoryCodeResult identity = egmCardBelongsToThisTrade(texts, symbol, latest, "Open",
+                    AppInstrumentDetailsPage.openConfirmationTime);
+            if (!identity.shown()) {
+                return identity;
+            }
+            return egmDirectionResult(latest, openDirection, symbol);
+        }
+        // Close fill identity is enough for this trade. The matching Open card may sit under the footer.
+        if (!"Close".equals(latest.action)) {
+            return new HistoryCodeResult(false,
+                    "Latest history action is '" + latest.action + "' instead of Close for " + symbol);
+        }
+        HistoryCodeResult identity = egmCardBelongsToThisTrade(texts, symbol, latest, "Close",
+                AppInstrumentDetailsPage.closeConfirmationTime);
+        if (!identity.shown()) {
+            return identity;
+        }
+        return egmDirectionResult(latest, closeDirection, symbol);
+    }
+
+    private HistoryCodeResult egmDirectionResult(HistoryFact latest, String expected, String symbol) {
+        if (latest.direction == null || latest.direction.isBlank()) {
+            return new HistoryCodeResult(false,
+                    "Latest history " + latest.action + " direction was not readable for " + symbol);
+        }
+        if (expected.equalsIgnoreCase(latest.direction)) {
+            return new HistoryCodeResult(true, null);
+        }
+        return new HistoryCodeResult(false,
+                "Latest history " + latest.action + " direction is '" + latest.direction
+                        + "' instead of '" + expected + "'");
+    }
+
+    private HistoryCodeResult latestEgmAction(List<HistoryText> texts, String symbol,
+                                               String volume, String expectedAction) {
+        EgmHistoryScan scan = egmSymbolScan(texts, symbol, volume);
+        if (scan.incompleteLatest()) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card is missing product code, direction, volume, or date for " + symbol);
+        }
+        HistoryFact latest = latestFact(scan.facts(), null);
+        if (latest == null) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card was not visible for " + symbol);
+        }
+        if (!expectedAction.equals(latest.action)) {
+            return new HistoryCodeResult(false,
+                    "Latest history action is '" + latest.action + "' instead of " + expectedAction);
+        }
+        LocalDateTime confirmedAt = "Close".equals(expectedAction)
+                ? AppInstrumentDetailsPage.closeConfirmationTime
+                : AppInstrumentDetailsPage.openConfirmationTime;
+        return egmCardBelongsToThisTrade(texts, symbol, latest, expectedAction, confirmedAt);
     }
 
     private String trimmedHistorySymbol() {
@@ -3297,6 +4304,10 @@ public class AppPortfolioPage {
         return "EIEHK".equalsIgnoreCase(BaseTest.productEntity);
     }
 
+    private boolean isEgmHistory() {
+        return isEgmPortfolio();
+    }
+
     private String expectedHistoryVolume() {
         return normalizeHistoryVolume(AppInstrumentDetailsPage.lotSize);
     }
@@ -3309,7 +4320,564 @@ public class AppPortfolioPage {
         if (isEiehkHistory()) {
             return eiehkHistoryRowMatches(action, symbol, direction, volume);
         }
+        if (isEgmHistory()) {
+            return egmHistoryRowMatches(action, symbol, direction, volume);
+        }
         return eblHistoryRowMatches(action, symbol, direction, volume);
+    }
+
+    // EGM History card: product code, then Open/Close with Buy/Sell and timestamp on the same line,
+    // then Lots with the lot value underneath. A Close card is not an Open record.
+    private boolean egmHistoryRowMatches(String action, String symbol, String direction, String volume) {
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        String today = LocalDate.now().toString();
+        List<HistoryText> texts = visibleHistoryTexts();
+        List<HistoryText> symbols = new ArrayList<>();
+        for (HistoryText text : texts) {
+            if (symbol.equals(text.text) && text.top >= listTop) {
+                symbols.add(text);
+            }
+        }
+        symbols.sort(Comparator.comparingInt(text -> text.top));
+        for (HistoryText symbolText : symbols) {
+            int cardBottom = nextEgmHistoryProductCodeTop(texts, symbolText);
+            if (egmHistoryCardMatches(texts, symbolText, cardBottom, action, direction, volume,
+                    today, listTop, visibleBottom)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int nextEgmHistoryProductCodeTop(List<HistoryText> texts, HistoryText symbolText) {
+        int cardBottom = Integer.MAX_VALUE;
+        for (HistoryText other : texts) {
+            if (other.top > symbolText.top && historyProductCode(other.text) && other.top < cardBottom) {
+                cardBottom = other.top;
+            }
+        }
+        return cardBottom;
+    }
+
+    private boolean egmHistoryCardMatches(List<HistoryText> texts, HistoryText symbolText, int cardBottom,
+                                          String action, String direction, String volume, String today,
+                                          int listTop, int visibleBottom) {
+        if (!historyTextFullyReadable(symbolText, listTop, visibleBottom)) {
+            return false;
+        }
+        HistoryText actionText = null;
+        for (HistoryText other : texts) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom) || !action.equals(other.text)) {
+                continue;
+            }
+            if (actionText == null || other.top < actionText.top) {
+                actionText = other;
+            }
+        }
+        if (actionText == null || !historyTextFullyReadable(actionText, listTop, visibleBottom)) {
+            return false;
+        }
+        HistoryText directionText = null;
+        HistoryText timestampText = null;
+        HistoryText lotsText = null;
+        for (HistoryText other : texts) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom)) {
+                continue;
+            }
+            if (directionText == null
+                    && direction.equalsIgnoreCase(other.text)
+                    && historyTextsOnSameLine(actionText, other)) {
+                directionText = other;
+            }
+            if (timestampText == null
+                    && other.text.startsWith(today)
+                    && historyTextsOnSameLine(actionText, other)) {
+                timestampText = other;
+            }
+            if (lotsText == null
+                    && "Lots".equalsIgnoreCase(other.text)
+                    && other.top >= actionText.top) {
+                lotsText = other;
+            }
+        }
+        if (directionText == null || timestampText == null || lotsText == null
+                || !historyTextFullyReadable(directionText, listTop, visibleBottom)
+                || !historyTextFullyReadable(timestampText, listTop, visibleBottom)
+                || !historyTextFullyReadable(lotsText, listTop, visibleBottom)) {
+            return false;
+        }
+        HistoryText volumeText = egmLotsVolumeText(texts, lotsText, symbolText, cardBottom, volume);
+        return volumeText != null && historyTextFullyReadable(volumeText, listTop, visibleBottom);
+    }
+
+    // Collect fully readable EGM cards for this symbol and captured volume.
+    // A same-symbol card above listTop is the latest card not fully readable.
+    // An incomplete newer card must not let an older Close card satisfy Direction or Action.
+    private EgmHistoryScan egmSymbolScan(List<HistoryText> texts, String symbol, String volume) {
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        String today = LocalDate.now().toString();
+        List<HistoryFact> facts = new ArrayList<>();
+        List<HistoryText> symbols = new ArrayList<>();
+        boolean incompleteLatest = false;
+        for (HistoryText text : texts) {
+            if (!symbol.equals(text.text)) {
+                continue;
+            }
+            if (text.top < listTop) {
+                incompleteLatest = true;
+                continue;
+            }
+            symbols.add(text);
+        }
+        symbols.sort(Comparator.comparingInt(text -> text.top));
+        HistoryFact latestComplete = null;
+        for (HistoryText symbolText : symbols) {
+            int cardBottom = nextEgmHistoryProductCodeTop(texts, symbolText);
+            HistoryFact fact = egmHistoryCardFact(texts, symbolText, cardBottom, volume,
+                    today, listTop, visibleBottom);
+            if (fact != null) {
+                facts.add(fact);
+                if (latestComplete == null
+                        || fact.timestamp.isAfter(latestComplete.timestamp)
+                        || (fact.timestamp.equals(latestComplete.timestamp) && fact.top < latestComplete.top)) {
+                    latestComplete = fact;
+                }
+                continue;
+            }
+            if (latestComplete == null || symbolText.top < latestComplete.top) {
+                incompleteLatest = true;
+            }
+        }
+        return new EgmHistoryScan(facts, incompleteLatest);
+    }
+
+    private HistoryFact egmHistoryCardFact(List<HistoryText> texts, HistoryText symbolText, int cardBottom,
+                                            String volume, String today, int listTop, int visibleBottom) {
+        if (!historyTextFullyReadable(symbolText, listTop, visibleBottom)) {
+            return null;
+        }
+        HistoryText actionText = null;
+        for (HistoryText other : texts) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom)
+                    || (!"Open".equals(other.text) && !"Close".equals(other.text))) {
+                continue;
+            }
+            if (actionText == null || other.top < actionText.top) {
+                actionText = other;
+            }
+        }
+        if (actionText == null || !historyTextFullyReadable(actionText, listTop, visibleBottom)) {
+            return null;
+        }
+        HistoryText directionText = null;
+        HistoryText timestampText = null;
+        HistoryText lotsText = null;
+        for (HistoryText other : texts) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom)) {
+                continue;
+            }
+            if (directionText == null
+                    && ("Buy".equalsIgnoreCase(other.text) || "Sell".equalsIgnoreCase(other.text))
+                    && historyTextsOnSameLine(actionText, other)) {
+                directionText = other;
+            }
+            if (timestampText == null
+                    && other.text.startsWith(today)
+                    && historyTextsOnSameLine(actionText, other)) {
+                timestampText = other;
+            }
+            if (lotsText == null
+                    && "Lots".equalsIgnoreCase(other.text)
+                    && other.top >= actionText.top) {
+                lotsText = other;
+            }
+        }
+        if (directionText == null || timestampText == null || lotsText == null
+                || !historyTextFullyReadable(directionText, listTop, visibleBottom)
+                || !historyTextFullyReadable(timestampText, listTop, visibleBottom)
+                || !historyTextFullyReadable(lotsText, listTop, visibleBottom)) {
+            return null;
+        }
+        LocalDateTime timestamp = historyTimestamp(timestampText.text);
+        if (timestamp == null || !today.equals(timestamp.toLocalDate().toString())) {
+            return null;
+        }
+        HistoryText volumeText = egmLotsVolumeText(texts, lotsText, symbolText, cardBottom, volume);
+        if (volumeText == null || !historyTextFullyReadable(volumeText, listTop, visibleBottom)) {
+            return null;
+        }
+        return new HistoryFact(actionText.text, symbolText.text,
+                directionText.text.trim().toUpperCase(), timestamp, actionText.top);
+    }
+
+    private HistoryText egmHistoryCardActionText(List<HistoryText> texts, HistoryText symbolText,
+                                                  int cardBottom, String action) {
+        HistoryText actionText = null;
+        for (HistoryText other : texts) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom) || !action.equals(other.text)) {
+                continue;
+            }
+            if (actionText == null || other.top < actionText.top) {
+                actionText = other;
+            }
+        }
+        return actionText;
+    }
+
+    // True when the newest matching EGM card is still in the hierarchy but sits above the list top.
+    private boolean egmLatestHistoryTargetAboveList(String symbol) {
+        if (symbol == null || symbol.isBlank()) {
+            return false;
+        }
+        int listTop = listAreaTopY();
+        List<HistoryText> texts = visibleHistoryTexts();
+        HistoryText topSymbol = null;
+        for (HistoryText text : texts) {
+            if (!symbol.equals(text.text)) {
+                continue;
+            }
+            if (topSymbol == null || text.top < topSymbol.top) {
+                topSymbol = text;
+            }
+        }
+        if (topSymbol != null && topSymbol.top < listTop) {
+            return true;
+        }
+        return egmHistoryTargetAboveList("Open", symbol) || egmHistoryTargetAboveList("Close", symbol);
+    }
+
+    // Scroll down when the newest EGM card is clipped by the footer or its Lots value is not fully readable.
+    private boolean egmLatestHistoryNeedsScroll(String symbol) {
+        if (symbol == null || symbol.isBlank()) {
+            return false;
+        }
+        if (egmLatestHistoryTargetAboveList(symbol)) {
+            return false;
+        }
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        List<HistoryText> texts = visibleHistoryTexts();
+        HistoryText topSymbol = null;
+        for (HistoryText text : texts) {
+            if (symbol.equals(text.text) && text.top >= listTop
+                    && (topSymbol == null || text.top < topSymbol.top)) {
+                topSymbol = text;
+            }
+        }
+        if (topSymbol == null) {
+            return egmHistoryCardNeedsScroll("Open", symbol) || egmHistoryCardNeedsScroll("Close", symbol);
+        }
+        if (!historyTextFullyReadable(topSymbol, listTop, visibleBottom)) {
+            return true;
+        }
+        int cardBottom = nextEgmHistoryProductCodeTop(texts, topSymbol);
+        String volume = expectedHistoryVolume();
+        String today = LocalDate.now().toString();
+        HistoryFact topFact = volume == null || volume.isBlank()
+                ? null
+                : egmHistoryCardFact(texts, topSymbol, cardBottom, volume, today, listTop, visibleBottom);
+        if (topFact != null) {
+            String header = "Close".equals(topFact.action) ? "Close" : "Open";
+            HistoryText priceText = egmHistoryFillPriceText(texts, topSymbol, cardBottom, header);
+            if (priceText != null && historyTextFullyReadable(priceText, listTop, visibleBottom)) {
+                return false;
+            }
+        }
+        for (HistoryText text : texts) {
+            if (!inEgmHistoryCard(text, topSymbol, cardBottom)) {
+                continue;
+            }
+            if (("Open".equals(text.text) || "Close".equals(text.text)
+                    || "Lots".equalsIgnoreCase(text.text)
+                    || "Buy".equalsIgnoreCase(text.text)
+                    || "Sell".equalsIgnoreCase(text.text)
+                    || text.text.startsWith(today)
+                    || (volume != null && volume.equals(normalizeHistoryVolume(text.text)))
+                    || historyPriceNumber(text.text) != null)
+                    && text.bottom > visibleBottom) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // Action chip Open/Close sits on the left. The Open/Close fill is under the Lots-line header, not the chip.
+    private HistoryCodeResult egmCardBelongsToThisTrade(List<HistoryText> texts, String symbol, HistoryFact latest,
+                                                        String header, LocalDateTime confirmedAt) {
+        HistoryCodeResult fillCheck = egmCardFillPriceReadable(texts, symbol, latest, header);
+        if (!fillCheck.shown()) {
+            return fillCheck;
+        }
+        if (confirmedAt == null) {
+            return new HistoryCodeResult(false,
+                    "Portfolio history " + header + " confirmation time is missing for " + symbol);
+        }
+        if (latest.timestamp == null) {
+            return new HistoryCodeResult(false,
+                    "Latest history " + latest.action + " timestamp was not readable for " + symbol);
+        }
+        // Confirmation time is truncated to seconds. History must not be earlier than that stamp.
+        if (latest.timestamp.isBefore(confirmedAt)) {
+            return new HistoryCodeResult(false,
+                    "Latest history " + latest.action + " timestamp " + latest.timestamp
+                            + " is before this trade confirmation " + confirmedAt + " for " + symbol);
+        }
+        return new HistoryCodeResult(true, null);
+    }
+
+    private HistoryCodeResult egmCardFillPriceReadable(List<HistoryText> texts, String symbol, HistoryFact latest,
+                                                        String header) {
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        HistoryText symbolText = egmSymbolTextForFact(texts, symbol, latest);
+        if (symbolText == null) {
+            return new HistoryCodeResult(false,
+                    "Latest EGM history card was not visible for " + symbol);
+        }
+        int cardBottom = nextEgmHistoryProductCodeTop(texts, symbolText);
+        HistoryText priceText = egmHistoryFillPriceText(texts, symbolText, cardBottom, header);
+        if (priceText == null || !historyTextFullyReadable(priceText, listTop, visibleBottom)
+                || historyPriceNumber(priceText.text) == null) {
+            return new HistoryCodeResult(false,
+                    "Latest history " + latest.action + " " + header
+                            + " fill price was not readable for " + symbol);
+        }
+        return new HistoryCodeResult(true, null);
+    }
+
+    private HistoryText egmSymbolTextForFact(List<HistoryText> texts, String symbol, HistoryFact latest) {
+        for (HistoryText text : texts) {
+            if (!symbol.equals(text.text)) {
+                continue;
+            }
+            int cardBottom = nextEgmHistoryProductCodeTop(texts, text);
+            HistoryText actionText = egmHistoryCardActionText(texts, text, cardBottom, latest.action);
+            if (actionText != null && actionText.top == latest.top) {
+                return text;
+            }
+        }
+        return null;
+    }
+
+    private HistoryText egmHistoryFillPriceText(List<HistoryText> texts, HistoryText symbolText, int cardBottom,
+                                                 String header) {
+        HistoryText lotsText = null;
+        for (HistoryText other : texts) {
+            if (inEgmHistoryCard(other, symbolText, cardBottom)
+                    && "Lots".equalsIgnoreCase(other.text)
+                    && other.top >= symbolText.top) {
+                lotsText = other;
+                break;
+            }
+        }
+        if (lotsText == null) {
+            return null;
+        }
+        return egmHistoryFillPriceText(texts, symbolText, cardBottom, header, lotsText);
+    }
+
+    private HistoryText egmHistoryFillPriceText(List<HistoryText> texts, HistoryText symbolText, int cardBottom,
+                                                 String header, HistoryText lotsText) {
+        List<HistoryText> labels = visibleHistoryLabels();
+        HistoryText headerText = egmHistoryPriceHeader(labels, symbolText, cardBottom, lotsText, header);
+        if (headerText == null) {
+            headerText = egmHistoryPriceHeader(texts, symbolText, cardBottom, lotsText, header);
+        }
+        if (headerText == null) {
+            return null;
+        }
+        HistoryText priceText = egmHistoryPriceUnderHeader(labels, symbolText, cardBottom, headerText);
+        if (priceText == null) {
+            priceText = egmHistoryPriceUnderHeader(texts, symbolText, cardBottom, headerText);
+        }
+        return priceText;
+    }
+
+    private HistoryText egmHistoryPriceHeader(List<HistoryText> nodes, HistoryText symbolText, int cardBottom,
+                                               HistoryText lotsText, String header) {
+        HistoryText best = null;
+        for (HistoryText other : nodes) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom) || !header.equals(other.text)) {
+                continue;
+            }
+            if (!historyTextsOnSameLine(lotsText, other) || other.left < lotsText.left) {
+                continue;
+            }
+            if (best == null || other.left < best.left) {
+                best = other;
+            }
+        }
+        return best;
+    }
+
+    private HistoryText egmHistoryPriceUnderHeader(List<HistoryText> nodes, HistoryText symbolText, int cardBottom,
+                                                    HistoryText headerText) {
+        HistoryText best = null;
+        int bestGap = Integer.MAX_VALUE;
+        for (HistoryText other : nodes) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom)) {
+                continue;
+            }
+            if (historyPriceNumber(other.text) == null) {
+                continue;
+            }
+            int gap = other.top - headerText.bottom;
+            if (gap < -px(8) || gap > px(40)) {
+                continue;
+            }
+            if (other.right < headerText.left - px(8) || other.left > headerText.right + px(24)) {
+                continue;
+            }
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = other;
+            }
+        }
+        return best;
+    }
+
+    private HistoryText egmLotsVolumeText(List<HistoryText> texts, HistoryText lotsText, HistoryText symbolText,
+                                          int cardBottom, String volume) {
+        HistoryText best = null;
+        int bestGap = Integer.MAX_VALUE;
+        for (HistoryText other : texts) {
+            if (!inEgmHistoryCard(other, symbolText, cardBottom)) {
+                continue;
+            }
+            if (!volume.equals(normalizeHistoryVolume(other.text))) {
+                continue;
+            }
+            int gap = other.top - lotsText.bottom;
+            if (gap < -px(8) || gap > px(40)) {
+                continue;
+            }
+            if (other.right < lotsText.left - px(8) || other.left > lotsText.right + px(24)) {
+                continue;
+            }
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = other;
+            }
+        }
+        return best;
+    }
+
+    private boolean inEgmHistoryCard(HistoryText text, HistoryText symbolText, int cardBottom) {
+        return text.top >= symbolText.top - px(8) && text.top < cardBottom;
+    }
+
+    private boolean historyTextFullyReadable(HistoryText text, int listTop, int visibleBottom) {
+        return text.top >= listTop && text.bottom <= visibleBottom;
+    }
+
+    private boolean historyTextsOnSameLine(HistoryText first, HistoryText second) {
+        int firstCenter = (first.top + first.bottom) / 2;
+        int secondCenter = (second.top + second.bottom) / 2;
+        return Math.abs(firstCenter - secondCenter) <= px(16);
+    }
+
+    // True when the target EGM card or action is still in the hierarchy but sits above the list top.
+    // Open and Close share the same product code, so a symbol above the list is not enough on its own.
+    private boolean egmHistoryTargetAboveList(String action, String symbol) {
+        if (action == null || action.isBlank() || symbol == null || symbol.isBlank()) {
+            return false;
+        }
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        List<HistoryText> texts = visibleHistoryTexts();
+        String otherAction = "Close".equals(action) ? "Open" : "Close";
+        boolean sawTargetActionAbove = false;
+        boolean sawTargetCardAbove = false;
+        boolean sawOtherCardAbove = false;
+        boolean sawOtherActionAbove = false;
+        boolean sawReadableOtherAction = false;
+        boolean sawReadableTargetAction = false;
+        for (HistoryText text : texts) {
+            if (action.equals(text.text) && historyTextFullyReadable(text, listTop, visibleBottom)) {
+                sawReadableTargetAction = true;
+            }
+            if (otherAction.equals(text.text) && historyTextFullyReadable(text, listTop, visibleBottom)) {
+                sawReadableOtherAction = true;
+            }
+            if (text.top >= listTop) {
+                continue;
+            }
+            if (action.equals(text.text)) {
+                sawTargetActionAbove = true;
+            }
+            if (otherAction.equals(text.text)) {
+                sawOtherActionAbove = true;
+            }
+            if (symbol.equals(text.text) && egmHistoryCardHasAction(texts, text, action)) {
+                sawTargetCardAbove = true;
+            }
+            if (symbol.equals(text.text) && egmHistoryCardHasAction(texts, text, otherAction)) {
+                sawOtherCardAbove = true;
+            }
+        }
+        if (sawTargetActionAbove || sawTargetCardAbove) {
+            return true;
+        }
+        return !sawOtherCardAbove && !sawReadableTargetAction && sawReadableOtherAction
+                && !sawOtherActionAbove && egmHistorySymbolAboveList(texts, symbol, listTop);
+    }
+
+    private boolean egmHistorySymbolAboveList(List<HistoryText> texts, String symbol, int listTop) {
+        for (HistoryText text : texts) {
+            if (symbol.equals(text.text) && text.top < listTop) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean egmHistoryCardHasAction(List<HistoryText> texts, HistoryText symbolText, String action) {
+        int cardBottom = nextEgmHistoryProductCodeTop(texts, symbolText);
+        for (HistoryText other : texts) {
+            if (inEgmHistoryCard(other, symbolText, cardBottom) && action.equals(other.text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Scroll down when the target EGM card is clipped by the footer, or when only the other deal is readable.
+    // Do not scroll down when the target card or action has already moved above the list top.
+    private boolean egmHistoryCardNeedsScroll(String action, String symbol) {
+        if (symbol == null || symbol.isBlank()) {
+            return false;
+        }
+        if (egmHistoryTargetAboveList(action, symbol)) {
+            return false;
+        }
+        int listTop = listAreaTopY();
+        int visibleBottom = egmPortfolioTapLimitY();
+        List<HistoryText> texts = visibleHistoryTexts();
+        boolean sawHistoryCard = false;
+        boolean sawCoveredTarget = false;
+        boolean sawReadableTargetAction = false;
+        for (HistoryText text : texts) {
+            if (text.top < listTop) {
+                continue;
+            }
+            if (symbol.equals(text.text) || "Open".equals(text.text) || "Close".equals(text.text)
+                    || "Lots".equalsIgnoreCase(text.text)) {
+                sawHistoryCard = true;
+            }
+            if ((symbol.equals(text.text) || action.equals(text.text) || "Lots".equalsIgnoreCase(text.text))
+                    && text.bottom > visibleBottom) {
+                sawCoveredTarget = true;
+            }
+            if (action.equals(text.text) && historyTextFullyReadable(text, listTop, visibleBottom)) {
+                sawReadableTargetAction = true;
+            }
+        }
+        if (sawCoveredTarget) {
+            return true;
+        }
+        return sawHistoryCard && !sawReadableTargetAction;
     }
 
     private boolean eblHistoryRowMatches(String action, String symbol, String direction, String volume) {
@@ -3437,7 +5005,7 @@ public class AppPortfolioPage {
 
     private List<HistoryText> visibleHistoryTexts() {
         List<HistoryText> texts = new ArrayList<>();
-        for (WebElement element : driver.findElements(By.className("android.widget.TextView"))) {
+        for (WebElement element : findElementsRecovering(By.className("android.widget.TextView"))) {
             try {
                 int[] box = visibleBox(element);
                 if (box == null) {
@@ -3817,6 +5385,9 @@ public class AppPortfolioPage {
     private record HistoryFact(String action, String identifier, String direction, LocalDateTime timestamp, int top) {
     }
 
+    private record EgmHistoryScan(List<HistoryFact> facts, boolean incompleteLatest) {
+    }
+
     private record EiehkCard(String identifier, String direction, LocalDateTime openTime,
                              LocalDateTime closeTime, int top) {
     }
@@ -3834,6 +5405,12 @@ public class AppPortfolioPage {
     }
 
     private record PendingRowMatch(HistoryText code, List<HistoryText> codes) {
+    }
+
+    private record EgmPendingSnapshot(List<HistoryText> texts, List<int[]> cancelBoxes) {
+    }
+
+    private record EgmPendingCard(HistoryText code, int cardBottom, String orderType, LocalDateTime timestamp) {
     }
 
     private VisiblePendingCheck readVisiblePendingOrders(String selected) {

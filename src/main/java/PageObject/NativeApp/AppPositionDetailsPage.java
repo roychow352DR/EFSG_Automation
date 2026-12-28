@@ -13,6 +13,10 @@ import utils.GetPageElement;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class AppPositionDetailsPage {
 
@@ -160,8 +164,11 @@ public class AppPositionDetailsPage {
 
     public String getDetailValue(String label) {
         ensurePositionDetailsSnapshot(requiresContractInputs(label));
-        String uiLabel = getPageElement.mapPositionDetailsLabel(label);
-        String rawValue = getPageElement.readLabelValueFast(uiLabel);
+        String egmPriceLabel = egmPriceLabel(label);
+        String uiLabel = egmPriceLabel != null ? egmPriceLabel : getPageElement.mapPositionDetailsLabel(label);
+        String rawValue = egmPriceLabel != null
+                ? readEgmPrice(getPageElement.cachedPageSource(), egmPriceLabel)
+                : getPageElement.readLabelValueFast(uiLabel);
         if (rawValue == null || rawValue.isBlank()) {
             throw new NoSuchElementException("Could not find value on Position Details for label: " + uiLabel);
         }
@@ -246,6 +253,9 @@ public class AppPositionDetailsPage {
         }
         boolean volume = hasXmlLabel(source, "Volume") || hasXmlLabel(source, "Lots");
         if (contractInputs) {
+            if (isEgm()) {
+                return volume && (readEgmPrice(source, "Open") != null || readEgmPrice(source, "Close") != null);
+            }
             boolean price = hasXmlLabel(source, "Open Price") || hasXmlLabel(source, "Close Price");
             return volume && price;
         }
@@ -273,12 +283,130 @@ public class AppPositionDetailsPage {
         }
 
         if (label.equalsIgnoreCase("Contract Value")) {
+            // Quote-currency amounts may use NBSP or NNBSP after the currency code.
+            String amount = rawValue.replace('\u00A0', ' ').replace('\u202F', ' ').trim();
             String currency = abs.getQuoteCurrency(AppMarketsPage.tradeSymbol);
-            String[] parts = rawValue.split(currency);
-            return parts.length > 1 ? parts[1].trim().replace(",", "") : rawValue.replace(",", "");
+            String[] parts = amount.split(currency);
+            return parts.length > 1 ? parts[1].trim().replace(",", "") : amount.replace(",", "").trim();
         }
 
         return rawValue;
+    }
+
+    private boolean isEgm() {
+        return "EGM".equalsIgnoreCase(BaseTest.productEntity);
+    }
+
+    // EGM labels the fill prices Open and Close on Position Details.
+    private String egmPriceLabel(String label) {
+        if (!isEgm()) {
+            return null;
+        }
+        if ("Open Price".equalsIgnoreCase(label)) {
+            return "Open";
+        }
+        if ("Close Price".equalsIgnoreCase(label)) {
+            return "Close";
+        }
+        return null;
+    }
+
+    // Action and Status also show Open or Close as values. Only the label-column node
+    // below Contract Value is the price row.
+    private String readEgmPrice(String source, String priceLabel) {
+        if (source == null || source.isBlank()) {
+            return null;
+        }
+        List<SnapshotNode> nodes = detailsSnapshotNodes(source);
+        SnapshotNode anchor = null;
+        for (SnapshotNode node : nodes) {
+            if ("Contract Value".equals(node.text())) {
+                anchor = node;
+                break;
+            }
+        }
+        if (anchor == null) {
+            return null;
+        }
+        int columnSlop = Math.max(16, anchor.height() / 2);
+        SnapshotNode labelNode = null;
+        for (SnapshotNode node : nodes) {
+            if (priceLabel.equals(node.text())
+                    && node.top() >= anchor.bottom()
+                    && Math.abs(node.left() - anchor.left()) <= columnSlop
+                    && (labelNode == null || node.top() < labelNode.top())) {
+                labelNode = node;
+            }
+        }
+        if (labelNode == null) {
+            return null;
+        }
+        SnapshotNode valueNode = null;
+        for (SnapshotNode node : nodes) {
+            boolean sameRow = Math.abs(node.centerY() - labelNode.centerY()) <= Math.max(28, labelNode.height() / 2);
+            if (sameRow && node.left() >= labelNode.right()
+                    && EGM_PRICE.matcher(node.text()).matches()
+                    && (valueNode == null || node.left() < valueNode.left())) {
+                valueNode = node;
+            }
+        }
+        return valueNode == null ? null : valueNode.text().replace(",", "");
+    }
+
+    // Nodes before the details title can belong to the screen underneath.
+    private List<SnapshotNode> detailsSnapshotNodes(String source) {
+        List<SnapshotNode> nodes = new ArrayList<>();
+        int headerIndex = -1;
+        Matcher tag = SNAPSHOT_TAG.matcher(source);
+        while (tag.find()) {
+            String element = tag.group();
+            String text = firstNonBlank(snapshotAttribute(element, "text"), snapshotAttribute(element, "content-desc"));
+            if (text == null) {
+                continue;
+            }
+            Matcher bounds = SNAPSHOT_BOUNDS.matcher(element);
+            if (!bounds.find()) {
+                continue;
+            }
+            SnapshotNode node = new SnapshotNode(text,
+                    Integer.parseInt(bounds.group(1)), Integer.parseInt(bounds.group(2)),
+                    Integer.parseInt(bounds.group(3)), Integer.parseInt(bounds.group(4)));
+            if (node.height() <= 0 || node.right() <= node.left()) {
+                continue;
+            }
+            if (headerIndex < 0 && ("Position Details".equals(text)
+                    || "Position Detail".equals(text)
+                    || "Open Position Details".equals(text))) {
+                headerIndex = nodes.size();
+            }
+            nodes.add(node);
+        }
+        return headerIndex < 0 ? List.of() : nodes.subList(headerIndex + 1, nodes.size());
+    }
+
+    private String snapshotAttribute(String element, String name) {
+        String marker = " " + name + "=\"";
+        int start = element.indexOf(marker);
+        if (start < 0) {
+            return null;
+        }
+        start += marker.length();
+        int end = element.indexOf('"', start);
+        return end < 0 ? null : element.substring(start, end);
+    }
+
+    private static final Pattern SNAPSHOT_TAG = Pattern.compile("<[^>]+>");
+    private static final Pattern SNAPSHOT_BOUNDS = Pattern.compile(" bounds=\"\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]\"");
+    private static final Pattern EGM_PRICE = Pattern.compile("\\d[\\d,]*(?:\\.\\d+)?");
+
+    private record SnapshotNode(String text, int left, int top, int right, int bottom) {
+        int height() {
+            return bottom - top;
+        }
+
+        int centerY() {
+            return top + height() / 2;
+        }
     }
 
     public String getContractValue(int contractSize) {

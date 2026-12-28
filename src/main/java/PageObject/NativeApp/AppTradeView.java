@@ -3210,7 +3210,11 @@ public class AppTradeView {
         if (isPositionDetailsOpen() && !positionDetailsHasCloseCta()) {
             if (isEgm()) {
                 leaveEgmPositionDetails();
-                closeEgmPositionFromTradeList();
+                if (egmPortfolioVisibleAfterDetails()) {
+                    closeEgmPositionFromPortfolio();
+                } else {
+                    closeEgmPositionFromTradeList();
+                }
                 return;
             }
             closePositionFromOpenPositionsTab();
@@ -3231,6 +3235,55 @@ public class AppTradeView {
             }
             throw new TimeoutException("Close Position page did not open from Position Details");
         }
+    }
+
+    // Returns true on the EGM portfolio and false on the trade view. Fails when neither screen appears.
+    private boolean egmPortfolioVisibleAfterDetails() {
+        try {
+            String screen = new WebDriverWait(driver, Duration.ofSeconds(8))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        if (egmPortfolioVisible()) {
+                            return "portfolio";
+                        }
+                        return stillOnTradeView() ? "trade" : null;
+                    });
+            return "portfolio".equals(screen);
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Neither the EGM portfolio nor the trade view was visible after leaving Position Details", e);
+        }
+    }
+
+    // The EGM trade view also has Open Positions, but only the portfolio has History and the footer.
+    private boolean egmPortfolioVisible() {
+        return egmTabOnScreen("History") && egmTabOnScreen("Open Positions") && shellFooterVisible();
+    }
+
+    private boolean egmTabOnScreen(String tabName) {
+        for (WebElement tab : safeFindElements(tabNameLocator(tabName))) {
+            try {
+                if (boxOnScreen(visibleBox(tab))) {
+                    return true;
+                }
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return false;
+    }
+
+    // The portfolio Close button sits under the footer, so use the portfolio path that scrolls it into view.
+    private void closeEgmPositionFromPortfolio() {
+        egmOpenCardsBeforeClose = null;
+        getPageElement.logInfo("Closing EGM position from the portfolio Open Positions tab");
+        AppPortfolioPage portfolio = new AppPortfolioPage(driver);
+        portfolio.selectTab("Open Positions");
+        if (!openPositionsTabSelected(portfolio)) {
+            portfolio.selectTab("Open Positions");
+        }
+        if (!openPositionsTabSelected(portfolio)) {
+            throw new TimeoutException("Open Positions tab was not selected");
+        }
+        closeOpenPositionFromPortfolio();
     }
 
     private boolean openPositionsTabSelected(AppPortfolioPage portfolio) {
@@ -3500,7 +3553,8 @@ public class AppTradeView {
         if (!(driver instanceof AndroidDriver)) {
             return;
         }
-        tapBottomAction("Cancel Order");
+        // EGM pending-order details labels the bottom action Cancel. Other entities use Cancel Order.
+        tapBottomAction(isEgm() ? "Cancel" : "Cancel Order");
         confirmCancelPendingOrderDialogue();
     }
 

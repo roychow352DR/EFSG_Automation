@@ -1,6 +1,6 @@
 Feature: Native App trade
 
-    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @AppTest
+    @App @Smoke @Regression @Trade @EBL_MT5 @EIEHK @AppTest @EGM
     Scenario: User sees product code on the position details page of open position history
       Given the user launch the app
       And the user logs in on the App login page
