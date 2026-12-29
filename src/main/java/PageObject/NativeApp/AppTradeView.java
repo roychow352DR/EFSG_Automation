@@ -227,7 +227,8 @@ public class AppTradeView {
 
     public void tapDirectionQuote(String direction) {
         if (!(driver instanceof AndroidDriver)) {
-            throw new UnsupportedOperationException("Tapping a direction quote is supported on Android only");
+            tapIosDirectionQuote(direction);
+            return;
         }
         selectedDirection = direction;
         resetLeftoverTpslValues();
@@ -256,7 +257,9 @@ public class AppTradeView {
 
     public String getVisiblePageContent(String expectedContent) {
         if (!(driver instanceof AndroidDriver)) {
-            throw new UnsupportedOperationException("Reading visible page content is supported on Android only");
+            return new WebDriverWait(driver, Duration.ofSeconds(20))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> observedExactIosContent(expectedContent));
         }
         return new WebDriverWait(driver, Duration.ofSeconds(20))
                 .ignoring(StaleElementReferenceException.class)
@@ -265,7 +268,8 @@ public class AppTradeView {
 
     public void dismissVisibleGate(String expectedContent) {
         if (!(driver instanceof AndroidDriver)) {
-            throw new UnsupportedOperationException("Dismissing a registration gate is supported on Android only");
+            dismissIosVisibleGate(expectedContent);
+            return;
         }
         // Close the gate before teardown so the next cold start does not reopen this overlay.
         pressAndroidBack();
@@ -276,6 +280,161 @@ public class AppTradeView {
         } catch (TimeoutException e) {
             throw new TimeoutException("Registration gate was still visible after back: " + expectedContent, e);
         }
+    }
+
+    private void tapIosDirectionQuote(String direction) {
+        if (direction == null || direction.isBlank()) {
+            throw new IllegalArgumentException("Direction was blank");
+        }
+        selectedDirection = direction;
+        resetLeftoverTpslValues();
+        String prefix = iosPredicateLiteral(direction + " ");
+        By locator = AppiumBy.iOSNsPredicateString(
+                "name BEGINSWITH " + prefix + " OR label BEGINSWITH " + prefix);
+        WebElement quote = new WebDriverWait(driver, Duration.ofSeconds(15))
+                .ignoring(StaleElementReferenceException.class)
+                .until(d -> bottomMostIosElementOnScreen(locator));
+        tapIosElement(quote);
+        System.out.println("Tapped iOS direction quote without waiting for the order ticket: " + direction);
+    }
+
+    private String observedExactIosContent(String expectedContent) {
+        String literal = xpathLiteral(expectedContent);
+        By locator = By.xpath(
+                "//XCUIElementTypeStaticText[@name=" + literal
+                        + " or @label=" + literal
+                        + " or @value=" + literal + "]");
+        for (WebElement element : driver.findElements(locator)) {
+            try {
+                if (!iosElementOnScreen(element)) {
+                    continue;
+                }
+                String name = elementAttribute(element, "name");
+                if (expectedContent.equals(name)) {
+                    return name;
+                }
+                String label = elementAttribute(element, "label");
+                if (expectedContent.equals(label)) {
+                    return label;
+                }
+                String value = elementAttribute(element, "value");
+                if (expectedContent.equals(value)) {
+                    return value;
+                }
+            } catch (StaleElementReferenceException ignored) {
+                // Hierarchy can refresh while the registration gate is opening.
+            }
+        }
+        return null;
+    }
+
+    private void dismissIosVisibleGate(String expectedContent) {
+        tapIosGateBack();
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(8))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> observedExactIosContent(expectedContent) == null);
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Registration gate was still visible after iOS back: " + expectedContent, e);
+        }
+    }
+
+    private void tapIosGateBack() {
+        By namedBack = AppiumBy.iOSNsPredicateString(
+                "type == 'XCUIElementTypeButton' AND (name == 'Back' OR label == 'Back')");
+        WebElement back = firstIosElementOnScreen(namedBack);
+        if (back == null) {
+            // EBL iOS registration gate exposes an unnamed header chevron at the observed bounds.
+            back = firstIosHeaderBackControl();
+        }
+        if (back == null) {
+            throw new TimeoutException("iOS registration gate back control was not visible");
+        }
+        tapIosElement(back);
+    }
+
+    private WebElement firstIosHeaderBackControl() {
+        Dimension window = driver.manage().window().getSize();
+        for (WebElement element : driver.findElements(By.xpath("//XCUIElementTypeOther"))) {
+            try {
+                String name = elementAttribute(element, "name");
+                if (name != null) {
+                    continue;
+                }
+                Point location = element.getLocation();
+                Dimension size = element.getSize();
+                if (size.getWidth() < 20 || size.getWidth() > 40
+                        || size.getHeight() < 40 || size.getHeight() > 60) {
+                    continue;
+                }
+                if (location.getX() < 0 || location.getX() > 40) {
+                    continue;
+                }
+                if (location.getY() < 40 || location.getY() > Math.min(120, window.getHeight() / 5)) {
+                    continue;
+                }
+                return element;
+            } catch (StaleElementReferenceException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private WebElement bottomMostIosElementOnScreen(By locator) {
+        WebElement best = null;
+        int maxY = Integer.MIN_VALUE;
+        for (WebElement element : driver.findElements(locator)) {
+            if (!iosElementOnScreen(element)) {
+                continue;
+            }
+            int centerY = element.getLocation().getY() + element.getSize().getHeight() / 2;
+            if (centerY >= maxY) {
+                maxY = centerY;
+                best = element;
+            }
+        }
+        return best;
+    }
+
+    private WebElement firstIosElementOnScreen(By locator) {
+        for (WebElement element : driver.findElements(locator)) {
+            if (iosElementOnScreen(element)) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    private boolean iosElementOnScreen(WebElement element) {
+        try {
+            Point location = element.getLocation();
+            Dimension size = element.getSize();
+            if (size.getWidth() <= 0 || size.getHeight() <= 0) {
+                return false;
+            }
+            Dimension window = driver.manage().window().getSize();
+            int centerX = location.getX() + size.getWidth() / 2;
+            int centerY = location.getY() + size.getHeight() / 2;
+            return centerX >= 0 && centerX < window.getWidth()
+                    && centerY >= 0 && centerY < window.getHeight();
+        } catch (StaleElementReferenceException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void tapIosElement(WebElement element) {
+        Point location = element.getLocation();
+        Dimension size = element.getSize();
+        abs.tapAt(
+                location.getX() + Math.max(1, size.getWidth() / 2),
+                location.getY() + Math.max(1, size.getHeight() / 2)
+        );
+    }
+
+    private String iosPredicateLiteral(String value) {
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'";
     }
 
     private String observedExactContent(String expectedContent) {
