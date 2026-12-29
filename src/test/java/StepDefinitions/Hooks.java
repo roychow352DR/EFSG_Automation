@@ -5,6 +5,7 @@ import Data.GlobalConfig;
 import Data.TradeRecord;
 import PageObject.NativeApp.*;
 import io.appium.java_client.InteractsWithApps;
+import io.appium.java_client.ios.IOSDriver;
 import io.cucumber.java.*;
 import org.openqa.selenium.HasCapabilities;
 import org.openqa.selenium.NoSuchSessionException;
@@ -145,9 +146,23 @@ public class Hooks extends BaseTest {
         boolean stopEiehkAfterQuit = !terminateBeforeQuit;
         String androidPackage = resolveAndroidPackage();
         String androidUdid = androidUdidFromSession();
+        boolean iosSession = driver instanceof IOSDriver;
+        String iosBundle = iosSession ? resolveIosBundle() : null;
 
         try {
-            if (terminateBeforeQuit && driver instanceof InteractsWithApps appDriver) {
+            if (iosSession && driver instanceof InteractsWithApps appDriver) {
+                try {
+                    if (iosBundle == null || iosBundle.isBlank()) {
+                        System.err.println("Skipped iOS terminateApp because the bundle ID is empty.");
+                    } else {
+                        appDriver.terminateApp(iosBundle);
+                    }
+                } catch (NoSuchSessionException e) {
+                    System.err.println("Session already closed before terminateApp().");
+                } catch (Exception e) {
+                    System.err.println("Failed to terminate iOS app: " + e.getMessage());
+                }
+            } else if (terminateBeforeQuit && driver instanceof InteractsWithApps appDriver) {
                 try {
                     appDriver.terminateApp(androidPackage);
                 } catch (NoSuchSessionException e) {
@@ -167,9 +182,18 @@ public class Hooks extends BaseTest {
 
         } finally {
             driver = null;
-            if (stopEiehkAfterQuit) {
+            if (!iosSession && stopEiehkAfterQuit) {
                 forceStopAppAfterSessionQuit(androidPackage, androidUdid);
             }
+        }
+    }
+
+    private String resolveIosBundle() {
+        try {
+            return appConfig == null ? null : appConfig.getIosBundleId();
+        } catch (RuntimeException e) {
+            System.err.println("Could not resolve iOS bundle before app quit: " + e.getMessage());
+            return null;
         }
     }
 

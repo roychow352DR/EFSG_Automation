@@ -59,5 +59,20 @@ public class AppConfig {
         };
         }
 
+    public String getIosBundleId() {
+        return switch (entity) {
+            case "EBL_MT5" -> switch (env) {
+                case "mt5uat" -> "com.emperorfs.ebltrading.ios";
+                case "bauuat" -> "com.emperorfs.ebltrading.ios";
+                default -> "";
+            };
+            case "EGM" -> switch (env) {
+                case "mt5uat" -> "com.emperorgm.egmtrading.ios";
+                case "bauuat" -> "com.emperorgm.egmtrading.ios";
+                default -> "";
+            };
+            default -> throw new IllegalArgumentException("Invalid iOS bundle for entity: " + entity);
+        };
+    }
 
 }

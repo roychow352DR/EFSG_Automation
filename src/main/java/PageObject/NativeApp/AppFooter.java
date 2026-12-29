@@ -1,14 +1,20 @@
 package PageObject.NativeApp;
 
 import AbstractComponent.MobileAbstractComponents;
+import io.appium.java_client.AppiumBy;
 import io.appium.java_client.AppiumDriver;
 import io.appium.java_client.android.AndroidDriver;
 import org.openqa.selenium.By;
 import org.openqa.selenium.Dimension;
+import org.openqa.selenium.Point;
+import org.openqa.selenium.StaleElementReferenceException;
 import org.openqa.selenium.TimeoutException;
+import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.PageFactory;
+import org.openqa.selenium.support.ui.WebDriverWait;
 import utils.BaseTest;
 
+import java.time.Duration;
 import java.util.List;
 
 public class AppFooter {
@@ -24,6 +30,7 @@ public class AppFooter {
 
     public void tapFooterButton(String buttonName) {
         if (!(driver instanceof AndroidDriver)) {
+            tapIosFooterButton(buttonName);
             return;
         }
         for (By locator : footerLocators(buttonName)) {
@@ -34,6 +41,38 @@ public class AppFooter {
             }
         }
         tapFooterByIndex(buttonName);
+    }
+
+    private void tapIosFooterButton(String buttonName) {
+        if (buttonName == null || buttonName.isBlank()) {
+            throw new IllegalArgumentException("Footer button name was blank");
+        }
+        TimeoutException lastError = null;
+        for (By locator : iosFooterLocators(buttonName)) {
+            try {
+                WebElement button = new WebDriverWait(driver, Duration.ofSeconds(12))
+                        .ignoring(StaleElementReferenceException.class)
+                        .until(d -> firstIosElementOnScreen(locator));
+                tapIosElement(button);
+                System.out.println("Tapped iOS footer button: " + buttonName);
+                return;
+            } catch (TimeoutException e) {
+                lastError = e;
+            }
+        }
+        throw lastError != null
+                ? lastError
+                : new TimeoutException("iOS footer button was not visible: " + buttonName);
+    }
+
+    private List<By> iosFooterLocators(String buttonName) {
+        String literal = iosPredicateLiteral(buttonName);
+        return List.of(
+                AppiumBy.accessibilityId(buttonName),
+                AppiumBy.iOSNsPredicateString(
+                        "type == 'XCUIElementTypeButton' AND (name == " + literal
+                                + " OR label == " + literal + ")")
+        );
     }
 
     private List<By> footerLocators(String buttonName) {
@@ -88,5 +127,46 @@ public class AppFooter {
 
     private boolean isEgm() {
         return "EGM".equalsIgnoreCase(BaseTest.productEntity);
+    }
+
+    private WebElement firstIosElementOnScreen(By locator) {
+        for (WebElement element : driver.findElements(locator)) {
+            if (iosElementOnScreen(element)) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    private boolean iosElementOnScreen(WebElement element) {
+        try {
+            Point location = element.getLocation();
+            Dimension size = element.getSize();
+            if (size.getWidth() <= 0 || size.getHeight() <= 0) {
+                return false;
+            }
+            Dimension window = driver.manage().window().getSize();
+            int centerX = location.getX() + size.getWidth() / 2;
+            int centerY = location.getY() + size.getHeight() / 2;
+            return centerX >= 0 && centerX < window.getWidth()
+                    && centerY >= 0 && centerY < window.getHeight();
+        } catch (StaleElementReferenceException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void tapIosElement(WebElement element) {
+        Point location = element.getLocation();
+        Dimension size = element.getSize();
+        abs.tapAt(
+                location.getX() + Math.max(1, size.getWidth() / 2),
+                location.getY() + Math.max(1, size.getHeight() / 2)
+        );
+    }
+
+    private String iosPredicateLiteral(String value) {
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'";
     }
 }

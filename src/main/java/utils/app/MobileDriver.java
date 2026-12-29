@@ -18,6 +18,7 @@ import org.openqa.selenium.NoSuchElementException;
 import org.openqa.selenium.WebDriverException;
 import org.openqa.selenium.ScreenOrientation;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,9 +31,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -42,7 +47,8 @@ import java.util.zip.ZipFile;
  */
 public class MobileDriver {
     private static final String APPIUM_SERVER_URL = "http://127.0.0.1:4723";
-    private static final String APPIUM_JS_PATH = "//usr//local//lib//node_modules//appium//build//lib//main.js";
+    // private static final String APPIUM_JS_PATH = "//usr//local//lib//node_modules//appium//build//lib//main.js";
+    private static final String APPIUM_JS_PATH = resolveAppiumJsPath();
     private static final Duration IMPLICIT_WAIT = Duration.ZERO;
     private static final Duration APP_READY_WAIT = Duration.ofSeconds(60);
     private static final Duration ANDROID_FOREGROUND_WAIT = Duration.ofSeconds(15);
@@ -50,9 +56,19 @@ public class MobileDriver {
     private static final Duration APPIUM_STATUS_POLL = Duration.ofMillis(200);
     private static final int ANDROID_ADB_TIMEOUT_MS = 180_000;
     private static final Duration ADB_DEVICES_WAIT = Duration.ofSeconds(15);
+    private static final Duration XCTRACE_DEVICES_WAIT = Duration.ofSeconds(30);
+    private static final Pattern IOS_DEVICE_LINE = Pattern.compile(
+            "^(.+?) \\(([^)]+)\\) \\(([0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40})\\)$");
     // Package is entity-specific; the RN launcher class is still CopyMaster MainActivity.
     private static final String ANDROID_LAUNCH_ACTIVITY = "com.mfinance.copymaster.MainActivity";
     private static final Duration WDA_LAUNCH_TIMEOUT = Duration.ofSeconds(20);
+    private static final Duration IOS_REAL_DEVICE_WDA_LAUNCH_TIMEOUT = Duration.ofSeconds(120);
+    private static final String DEFAULT_XCODE_SIGNING_ID = "Apple Development";
+    private static final Duration SIGNING_LOOKUP_WAIT = Duration.ofSeconds(15);
+    private static final Pattern CODESIGNING_IDENTITY_LINE = Pattern.compile(
+            "^\\s*\\d+\\)\\s+[0-9A-Fa-f]+\\s+\"(Apple Development:[^\"]+)\"\\s*$");
+    // private static final Pattern CERTIFICATE_OU = Pattern.compile("(?:^|,)\\s*OU\\s*=\\s*([^,]+)");
+    private static final Pattern CERTIFICATE_OU = Pattern.compile("(?:^|[,/])\\s*OU\\s*=\\s*([^,/]+)");
     private static final String UIAUTOMATOR2_SERVER_PACKAGE = "io.appium.uiautomator2.server";
     private static final String UIAUTOMATOR2_SERVER_TEST_PACKAGE = "io.appium.uiautomator2.server.test";
     private static final String IOS_BUNDLE_ID = "com.efsg.eiehktrading.ios.sit";
@@ -228,6 +244,91 @@ public class MobileDriver {
         }
         throw new IllegalStateException("Multiple Android devices are online: " + online
                 + ". Pass -Dudid=<serial> to select the device.");
+    }
+
+    /**
+     * Selects the connected real iOS device for this session.
+     * {@code -Dudid} wins. Otherwise exactly one online iPhone/iPad is used.
+     */
+    public static IosDevice resolveIosDevice() {
+        List<IosDevice> online = listOnlineIosDevices();
+        String requested = System.getProperty("udid");
+        if (requested != null && !requested.isBlank()) {
+            String udid = requested.trim();
+            for (IosDevice device : online) {
+                if (udid.equalsIgnoreCase(device.udid())) {
+                    return device;
+                }
+            }
+            throw new IllegalStateException("Requested iOS device is not online: " + udid
+                    + ". Connect and trust the device, then retry.");
+        }
+        if (online.size() == 1) {
+            return online.get(0);
+        }
+        if (online.isEmpty()) {
+            throw new IllegalStateException(
+                    "No online real iOS device. Connect an iPhone or iPad and trust this computer.");
+        }
+        throw new IllegalStateException("Multiple real iOS devices are online: " + online
+                + ". Pass -Dudid=<udid> to select the device.");
+    }
+
+    private static List<IosDevice> listOnlineIosDevices() {
+        List<IosDevice> online = new ArrayList<>();
+        boolean inDevicesSection = false;
+        for (String line : runXctrace("list", "devices").split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("== ") && trimmed.endsWith(" ==")) {
+                inDevicesSection = "== Devices ==".equals(trimmed);
+                continue;
+            }
+            if (!inDevicesSection || trimmed.isEmpty()) {
+                continue;
+            }
+            Matcher matcher = IOS_DEVICE_LINE.matcher(trimmed);
+            if (matcher.matches()) {
+                online.add(new IosDevice(matcher.group(1).trim(), matcher.group(3)));
+            }
+        }
+        return online;
+    }
+
+    private static String runXctrace(String... args) {
+        List<String> command = new ArrayList<>();
+        command.add("xcrun");
+        command.add("xctrace");
+        command.addAll(List.of(args));
+        try {
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .start();
+            boolean finished = process.waitFor(XCTRACE_DEVICES_WAIT.toSeconds(), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+            }
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (!finished) {
+                throw new IllegalStateException("Timed out running xcrun xctrace " + String.join(" ", args));
+            }
+            if (process.exitValue() != 0) {
+                throw new IllegalStateException("xcrun xctrace " + String.join(" ", args)
+                        + " exited " + process.exitValue() + ": " + output.trim());
+            }
+            return output;
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to run xcrun xctrace " + String.join(" ", args), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while running xcrun xctrace " + String.join(" ", args), e);
+        }
+    }
+
+    public record IosDevice(String name, String udid) {
+        @Override
+        public String toString() {
+            return name + " (" + udid + ")";
+        }
     }
 
     /**
@@ -421,20 +522,46 @@ public class MobileDriver {
     /**
      * Initializes and configures the iOS driver with XCUITest
      */
-    public IOSDriver initializeiOSDriver() throws MalformedURLException {
+//    public IOSDriver initializeiOSDriver() throws MalformedURLException {
+//        try {
+//            // Start Appium server
+//            startAppiumServer();
+//
+//            // Configure iOS options
+//            iosOptions = new XCUITestOptions();
+//            configureIOSOptions();
+//
+//            // Initialize iOS driver
+//            driver = new IOSDriver(new URL(APPIUM_SERVER_URL), iosOptions);
+//            driver.manage().timeouts().implicitlyWait(IMPLICIT_WAIT);
+//
+//            // Wait for app to be ready
+//            waitForAppReady(driver);
+//
+//            return (IOSDriver) driver;
+//        } catch (Exception e) {
+//            System.err.println("Error initializing iOS driver: " + e.getMessage());
+//            throw new RuntimeException("Failed to initialize iOS driver", e);
+//        }
+//    }
+
+    /**
+     * Initializes XCUITest against a connected real device and the entity bundle ID.
+     */
+    public IOSDriver initializeiOSDriver(String bundleId) throws MalformedURLException {
         try {
-            // Start Appium server
+            if (bundleId == null || bundleId.isBlank()) {
+                throw new IllegalArgumentException("Cannot launch iOS app because the bundle ID is empty");
+            }
+
             startAppiumServer();
 
-            // Configure iOS options
             iosOptions = new XCUITestOptions();
-            configureIOSOptions();
+            configureIOSOptions(bundleId);
 
-            // Initialize iOS driver
             driver = new IOSDriver(new URL(APPIUM_SERVER_URL), iosOptions);
             driver.manage().timeouts().implicitlyWait(IMPLICIT_WAIT);
 
-            // Wait for app to be ready
             waitForAppReady(driver);
 
             return (IOSDriver) driver;
@@ -673,38 +800,232 @@ public class MobileDriver {
     /**
      * Configures iOS-specific options
      */
-    private void configureIOSOptions() {
+//    private void configureIOSOptions() {
+//        if (iosOptions == null) {
+//            throw new IllegalStateException("Options object is null!");
+//        }
+//
+//        // Set basic capabilities
+//        iosOptions.setDeviceName("iPhone 14 Pro");
+//        iosOptions.setPlatformName("iOS");
+//        iosOptions.setWdaLaunchTimeout(WDA_LAUNCH_TIMEOUT);
+//        iosOptions.setAutomationName("XCUITest");
+//
+//        // Set bundle ID
+//        //  iosOptions.setBundleId(IOS_BUNDLE_ID);
+//
+//        // Set app path
+//        String appPath = System.getProperty("user.dir") + "/src/main/resources/CopyMaster.app";
+//        iosOptions.setApp(appPath);
+//
+//        // Add capabilities for better deeplink handling
+//        iosOptions.setCapability("autoAcceptAlerts", true);
+//        iosOptions.setCapability("autoDismissAlerts", true);
+//        iosOptions.setCapability("nativeWebTap", true);
+//        iosOptions.setCapability("iosSetValueByPaste", true);
+//
+//        // Add URL scheme handling capability
+//        //iosOptions.setCapability("urlScheme", "eunify.eiehk.uat");
+//
+//        // Add additional capabilities for better app handling
+//        iosOptions.setCapability("newCommandTimeout", 300);
+//        iosOptions.setCapability("wdaStartupRetries", 4);
+//        iosOptions.setCapability("wdaStartupRetryInterval", 20000);
+//        iosOptions.setCapability("useNewWDA", true);
+//        iosOptions.setCapability("showIOSLog", true);
+//    }
+
+    /**
+     * Configures XCUITest for a connected real device and an already installed app.
+     */
+    private void configureIOSOptions(String bundleId) {
         if (iosOptions == null) {
             throw new IllegalStateException("Options object is null!");
         }
 
-        // Set basic capabilities
-        iosOptions.setDeviceName("iPhone 14 Pro");
+        IosDevice device = resolveIosDevice();
+        iosOptions.setDeviceName(device.name());
+        iosOptions.setUdid(device.udid());
         iosOptions.setPlatformName("iOS");
-        iosOptions.setWdaLaunchTimeout(WDA_LAUNCH_TIMEOUT);
+        // iosOptions.setWdaLaunchTimeout(WDA_LAUNCH_TIMEOUT);
+        iosOptions.setWdaLaunchTimeout(IOS_REAL_DEVICE_WDA_LAUNCH_TIMEOUT);
         iosOptions.setAutomationName("XCUITest");
+        iosOptions.setBundleId(bundleId);
+        iosOptions.setNoReset(true);
+        iosOptions.setCapability("autoLaunch", true);
+        configureIosSigning();
+        System.out.println("iOS device: " + device);
+        System.out.println("iOS bundle ID: " + bundleId);
 
-        // Set bundle ID
-        //  iosOptions.setBundleId(IOS_BUNDLE_ID);
+        // Existing simulator app install path is retained below as comments.
+        // String appPath = System.getProperty("user.dir") + "/src/main/resources/CopyMaster.app";
+        // iosOptions.setApp(appPath);
 
-        // Set app path
-        String appPath = System.getProperty("user.dir") + "/src/main/resources/CopyMaster.app";
-        iosOptions.setApp(appPath);
-
-        // Add capabilities for better deeplink handling
         iosOptions.setCapability("autoAcceptAlerts", true);
         iosOptions.setCapability("autoDismissAlerts", true);
         iosOptions.setCapability("nativeWebTap", true);
         iosOptions.setCapability("iosSetValueByPaste", true);
 
-        // Add URL scheme handling capability
         //iosOptions.setCapability("urlScheme", "eunify.eiehk.uat");
 
-        // Add additional capabilities for better app handling
         iosOptions.setCapability("newCommandTimeout", 300);
         iosOptions.setCapability("wdaStartupRetries", 4);
         iosOptions.setCapability("wdaStartupRetryInterval", 20000);
-        iosOptions.setCapability("useNewWDA", true);
+        // iosOptions.setCapability("useNewWDA", true);
+        // Reuse an already installed matching WDA on real devices instead of reinstalling every session.
+        iosOptions.setCapability("useNewWDA", false);
         iosOptions.setCapability("showIOSLog", true);
+        iosOptions.setCapability("showXcodeLog", true);
+    }
+
+    /**
+     * Reads real-device WDA signing values from system properties.
+     * Team ID and signing identity stay outside source control.
+     */
+    private void configureIosSigning() {
+        String xcodeOrgId = System.getProperty("xcodeOrgId");
+        if (xcodeOrgId == null || xcodeOrgId.isBlank()) {
+            // Real-device iOS launch requires -DxcodeOrgId=<teamId> for WebDriverAgent signing.
+            xcodeOrgId = resolveXcodeOrgIdFromLocalCertificate();
+        }
+        String xcodeSigningId = System.getProperty("xcodeSigningId");
+        if (xcodeSigningId == null || xcodeSigningId.isBlank()) {
+            xcodeSigningId = DEFAULT_XCODE_SIGNING_ID;
+        }
+        iosOptions.setCapability("appium:xcodeOrgId", xcodeOrgId.trim());
+        iosOptions.setCapability("appium:xcodeSigningId", xcodeSigningId.trim());
+        System.out.println("iOS WDA team ID: " + xcodeOrgId.trim());
+        System.out.println("iOS WDA signing identity: " + xcodeSigningId.trim());
+
+        String updatedWdaBundleId = System.getProperty("updatedWDABundleId");
+        if (updatedWdaBundleId != null && !updatedWdaBundleId.isBlank()) {
+            iosOptions.setCapability("appium:updatedWDABundleId", updatedWdaBundleId.trim());
+            System.out.println("iOS updated WDA bundle ID: " + updatedWdaBundleId.trim());
+        }
+    }
+
+    /**
+     * Prefers the Homebrew Appium 4 entry point, then the legacy /usr/local install.
+     */
+    private static String resolveAppiumJsPath() {
+        String[] candidates = {
+                "/opt/homebrew/lib/node_modules/appium/build/lib/main.js",
+                "/usr/local/lib/node_modules/appium/build/lib/main.js"
+        };
+        for (String candidate : candidates) {
+            if (new File(candidate).exists()) {
+                return candidate;
+            }
+        }
+        return candidates[1];
+    }
+
+    /**
+     * Resolves the Apple Team ID from the local Apple Development certificate OU.
+     */
+    private static String resolveXcodeOrgIdFromLocalCertificate() {
+        List<String> identities = listAppleDevelopmentIdentities();
+        if (identities.isEmpty()) {
+            throw new IllegalStateException(
+                    "No Apple Development signing identity found. Create one in Xcode or pass -DxcodeOrgId=<teamId>.");
+        }
+        Set<String> teamIds = new LinkedHashSet<>();
+        for (String identity : identities) {
+            String teamId = readCertificateTeamId(identity);
+            if (teamId != null && !teamId.isBlank()) {
+                teamIds.add(teamId.trim());
+            }
+        }
+        if (teamIds.isEmpty()) {
+            throw new IllegalStateException(
+                    "Apple Development certificate OU/Team ID was empty. Pass -DxcodeOrgId=<teamId>.");
+        }
+        if (teamIds.size() > 1) {
+            throw new IllegalStateException(
+                    "Multiple Apple Development Team IDs found: " + teamIds
+                            + ". Pass -DxcodeOrgId=<teamId> to select one.");
+        }
+        String resolved = teamIds.iterator().next();
+        System.out.println("Resolved iOS WDA team ID from local Apple Development certificate");
+        return resolved;
+    }
+
+    private static List<String> listAppleDevelopmentIdentities() {
+        List<String> identities = new ArrayList<>();
+        String output = runLocalCommand(List.of("security", "find-identity", "-v", "-p", "codesigning"));
+        for (String line : output.split("\\R")) {
+            Matcher matcher = CODESIGNING_IDENTITY_LINE.matcher(line);
+            if (matcher.matches()) {
+                identities.add(matcher.group(1).trim());
+            }
+        }
+        return identities;
+    }
+
+    private static String readCertificateTeamId(String identity) {
+        String pem = runLocalCommand(List.of("security", "find-certificate", "-c", identity, "-p"));
+        String subject = runLocalCommand(List.of("openssl", "x509", "-noout", "-subject"), pem);
+        Matcher matcher = CERTIFICATE_OU.matcher(subject);
+        if (!matcher.find()) {
+            return "";
+        }
+        return matcher.group(1).trim();
+    }
+
+    private static String runLocalCommand(List<String> command) {
+        return runLocalCommand(command, null);
+    }
+
+    private static String runLocalCommand(List<String> command, String stdin) {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        Thread reader = null;
+        try {
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .start();
+            reader = new Thread(() -> {
+                try (InputStream input = process.getInputStream()) {
+                    input.transferTo(captured);
+                } catch (IOException ignored) {
+                    // The caller reports command failure after the process exits or times out.
+                }
+            }, "ios-signing-lookup");
+            reader.start();
+            if (stdin != null) {
+                process.getOutputStream().write(stdin.getBytes(StandardCharsets.UTF_8));
+                process.getOutputStream().close();
+            }
+            boolean finished = process.waitFor(SIGNING_LOOKUP_WAIT.toSeconds(), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+            }
+            reader.join(SIGNING_LOOKUP_WAIT.toMillis());
+            String output = captured.toString(StandardCharsets.UTF_8);
+            if (!finished) {
+                throw signingLookupFailure("Timed out running " + String.join(" ", command));
+            }
+            if (process.exitValue() != 0) {
+                throw signingLookupFailure(String.join(" ", command)
+                        + " exited " + process.exitValue() + ": " + output.trim());
+            }
+            return output;
+        } catch (IOException e) {
+            throw signingLookupFailure("Failed to run " + String.join(" ", command), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw signingLookupFailure("Interrupted while running " + String.join(" ", command), e);
+        } finally {
+            if (reader != null && reader.isAlive()) {
+                reader.interrupt();
+            }
+        }
+    }
+
+    private static IllegalStateException signingLookupFailure(String message) {
+        return new IllegalStateException(message + ". Pass -DxcodeOrgId=<teamId>.");
+    }
+
+    private static IllegalStateException signingLookupFailure(String message, Throwable cause) {
+        return new IllegalStateException(message + ". Pass -DxcodeOrgId=<teamId>.", cause);
     }
 }

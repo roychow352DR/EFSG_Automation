@@ -2,9 +2,11 @@ package PageObject.NativeApp;
 
 import AbstractComponent.MobileAbstractComponents;
 import io.appium.java_client.AppiumDriver;
+import io.appium.java_client.InteractsWithApps;
 import io.appium.java_client.android.AndroidDriver;
 import io.appium.java_client.ios.IOSDriver;
 import org.openqa.selenium.By;
+import org.openqa.selenium.HasCapabilities;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.FindBy;
@@ -81,8 +83,76 @@ public class AppHomePage {
             }
             return true;
         }
-        applicationButtonIos.click();
+        // Existing iOS launch check clicked a CopyMaster live-account control.
+        // applicationButtonIos.click();
+        // return true;
+        waitUntilIosAppInForeground();
+        waitUntilIosFooterVisible();
         return true;
+    }
+
+    private void waitUntilIosFooterVisible() {
+        By marketsFooter = By.xpath("//XCUIElementTypeButton[@name='Markets' or @label='Markets']");
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(60)).until(d -> {
+                for (WebElement element : d.findElements(marketsFooter)) {
+                    try {
+                        if (element.getSize().getWidth() <= 0 || element.getSize().getHeight() <= 0) {
+                            continue;
+                        }
+                        int centerX = element.getLocation().getX() + element.getSize().getWidth() / 2;
+                        int centerY = element.getLocation().getY() + element.getSize().getHeight() / 2;
+                        if (centerX >= 0 && centerY >= 0
+                                && centerX < d.manage().window().getSize().getWidth()
+                                && centerY < d.manage().window().getSize().getHeight()) {
+                            return true;
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                return false;
+            });
+        } catch (TimeoutException e) {
+            throw new TimeoutException("iOS footer Markets button was not visible after launch", e);
+        }
+        System.out.println("iOS footer Markets button is visible");
+    }
+
+    private boolean waitUntilIosAppInForeground() {
+        if (!(driver instanceof InteractsWithApps apps)) {
+            throw new IllegalStateException("iOS driver cannot query the launched app state");
+        }
+        String bundleId = iosBundleIdFromSession();
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(60)).until(d -> {
+                try {
+                    var currentState = apps.queryAppState(bundleId);
+                    System.out.println("iOS app state: " + currentState);
+                    return currentState.name().contains("RUNNING")
+                            && !currentState.name().contains("BACKGROUND");
+                } catch (Exception e) {
+                    System.err.println("Error querying iOS app state: " + e.getMessage());
+                    return false;
+                }
+            });
+        } catch (TimeoutException e) {
+            throw new TimeoutException("iOS app was not in the foreground after 60s: " + bundleId, e);
+        }
+        System.out.println("iOS app is in the foreground: " + bundleId);
+        return true;
+    }
+
+    private String iosBundleIdFromSession() {
+        if (driver instanceof HasCapabilities hasCapabilities) {
+            Object bundleId = hasCapabilities.getCapabilities().getCapability("appium:bundleId");
+            if (!(bundleId instanceof String value) || value.isBlank()) {
+                bundleId = hasCapabilities.getCapabilities().getCapability("bundleId");
+            }
+            if (bundleId instanceof String value && !value.isBlank()) {
+                return value;
+            }
+        }
+        throw new IllegalStateException("iOS session does not contain a bundle ID");
     }
 
     public void navigateToSignupPage() throws InterruptedException {

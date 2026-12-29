@@ -1,6 +1,7 @@
 package PageObject.NativeApp;
 
 import AbstractComponent.MobileAbstractComponents;
+import io.appium.java_client.AppiumBy;
 import io.appium.java_client.AppiumDriver;
 import io.appium.java_client.android.AndroidDriver;
 import io.appium.java_client.android.nativekey.AndroidKey;
@@ -8,6 +9,7 @@ import io.appium.java_client.android.nativekey.KeyEvent;
 import io.appium.java_client.android.nativekey.KeyEventMetaModifier;
 import org.openqa.selenium.By;
 import org.openqa.selenium.Dimension;
+import org.openqa.selenium.Point;
 import org.openqa.selenium.StaleElementReferenceException;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebElement;
@@ -72,6 +74,7 @@ public class AppMarketsPage {
     public void tapSymbol(String symbol) {
         tradeSymbol = symbol;
         if (!(driver instanceof AndroidDriver)) {
+            tapIosSymbol(symbol);
             return;
         }
         waitForMarketsList();
@@ -88,6 +91,75 @@ public class AppMarketsPage {
         throw lastError != null
                 ? lastError
                 : new TimeoutException("Symbol was not visible: " + symbol);
+    }
+
+    private void tapIosSymbol(String symbol) {
+        requireSymbol(symbol);
+        waitForIosMarketsList();
+        scrollIosUntilSymbolDisplayed(symbol);
+        TimeoutException lastError = null;
+        for (By locator : iosSymbolLocators(symbol)) {
+            try {
+                WebElement row = new WebDriverWait(driver, Duration.ofSeconds(6))
+                        .ignoring(StaleElementReferenceException.class)
+                        .until(d -> firstIosElementOnScreen(locator));
+                tapIosElement(row);
+                System.out.println("Tapped iOS markets symbol: " + symbol);
+                return;
+            } catch (TimeoutException e) {
+                lastError = e;
+            }
+        }
+        throw lastError != null
+                ? lastError
+                : new TimeoutException("iOS symbol was not visible: " + symbol);
+    }
+
+    private void waitForIosMarketsList() {
+        By watchlist = AppiumBy.iOSNsPredicateString(
+                "type == 'XCUIElementTypeStaticText' AND (name == 'Watchlist' OR label == 'Watchlist')");
+        try {
+            new WebDriverWait(driver, Duration.ofSeconds(15))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> firstIosElementOnScreen(watchlist) != null);
+        } catch (TimeoutException e) {
+            throw new TimeoutException("iOS Markets list was not visible", e);
+        }
+    }
+
+    private void scrollIosUntilSymbolDisplayed(String symbol) {
+        if (iosSymbolOnScreen(symbol)) {
+            return;
+        }
+        for (int swipe = 1; swipe <= MAX_SYMBOL_SCROLLS; swipe++) {
+            abs.swipeUp(driver);
+            abs.sleep(300);
+            if (iosSymbolOnScreen(symbol)) {
+                System.out.println("iOS symbol " + symbol + " is displayed after " + swipe + " scroll(s)");
+                return;
+            }
+        }
+        throw new TimeoutException("iOS symbol was not displayed after scrolling down: " + symbol);
+    }
+
+    private boolean iosSymbolOnScreen(String symbol) {
+        for (By locator : iosSymbolLocators(symbol)) {
+            if (firstIosElementOnScreen(locator) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<By> iosSymbolLocators(String symbol) {
+        String literal = iosPredicateLiteral(symbol);
+        String silverLiteral = iosPredicateLiteral("Silver " + symbol);
+        return List.of(
+                AppiumBy.accessibilityId(symbol),
+                AppiumBy.iOSNsPredicateString("name == " + literal + " OR label == " + literal),
+                AppiumBy.accessibilityId("Silver " + symbol),
+                AppiumBy.iOSNsPredicateString("name == " + silverLiteral + " OR label == " + silverLiteral)
+        );
     }
 
     private void waitForMarketsList() {
@@ -439,6 +511,47 @@ public class AppMarketsPage {
         if (!(driver instanceof AndroidDriver)) {
             throw new UnsupportedOperationException("Markets search is implemented for Android");
         }
+    }
+
+    private WebElement firstIosElementOnScreen(By locator) {
+        for (WebElement element : driver.findElements(locator)) {
+            if (iosElementOnScreen(element)) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    private boolean iosElementOnScreen(WebElement element) {
+        try {
+            Point location = element.getLocation();
+            Dimension size = element.getSize();
+            if (size.getWidth() <= 0 || size.getHeight() <= 0) {
+                return false;
+            }
+            Dimension window = driver.manage().window().getSize();
+            int centerX = location.getX() + size.getWidth() / 2;
+            int centerY = location.getY() + size.getHeight() / 2;
+            return centerX >= 0 && centerX < window.getWidth()
+                    && centerY >= 0 && centerY < window.getHeight();
+        } catch (StaleElementReferenceException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void tapIosElement(WebElement element) {
+        Point location = element.getLocation();
+        Dimension size = element.getSize();
+        abs.tapAt(
+                location.getX() + Math.max(1, size.getWidth() / 2),
+                location.getY() + Math.max(1, size.getHeight() / 2)
+        );
+    }
+
+    private String iosPredicateLiteral(String value) {
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'";
     }
 
 }

@@ -135,7 +135,8 @@ public class BaseTest {
                 startAndroidScreenRecording();
             } else if (mobilePlatform.getPlatform().equalsIgnoreCase("IOS")) {
                 // Initialize iOS driver
-                driver = mobileDriver.initializeiOSDriver();
+                // driver = mobileDriver.initializeiOSDriver();
+                driver = mobileDriver.initializeiOSDriver(appConfig.getIosBundleId());
 
             } else {
                 throw new RuntimeException("Invalid Platform: " + mobilePlatform.getPlatform());
